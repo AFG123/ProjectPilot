@@ -2,15 +2,10 @@ const crypto = require('crypto');
 const Razorpay = require('razorpay');
 const pool = require('../db');
 const { signAuthToken, setAuthCookie } = require('../utils/auth');
+const { settleCapturedPayment, SettlementError } = require('../services/paymentSettlementService');
 
 // Price is fixed server-side — never trust an amount sent from the browser.
 const UNLOCK_AMOUNT_PAISE = 4900; // ₹49 (Razorpay works in the smallest currency unit)
-
-function settlementConflict(reason) {
-  const err = new Error(reason);
-  err.statusCode = 409;
-  return err;
-}
 
 let razorpay;
 function getRazorpay() {
@@ -131,111 +126,16 @@ async function verifyPayment(req, res) {
     return res.status(400).json({ error: 'Payment has not been captured' });
   }
 
-  // The gateway lookup is complete before acquiring a connection or order lock.
-  let client;
-  let transactionStarted = false;
   let u;
   try {
-    client = await pool.connect();
-    await client.query('BEGIN');
-    transactionStarted = true;
-
-    const { rows: orderRows } = await client.query(
-      `SELECT razorpay_order_id, user_id, amount, currency, purpose, status,
-              razorpay_payment_id, paid_at
-       FROM payment_orders WHERE razorpay_order_id = $1 FOR UPDATE`,
-      [storedOrder.razorpay_order_id]
-    );
-    const order = orderRows[0];
-    if (!order || String(order.user_id) !== String(req.user.userId) ||
-        order.amount !== UNLOCK_AMOUNT_PAISE || order.amount !== payment.amount ||
-        order.currency !== 'INR' || order.currency !== payment.currency ||
-        order.purpose !== 'projectpilot_unlock' ||
-        order.razorpay_order_id !== payment.order_id) {
-      throw settlementConflict('Locked order no longer matches the verified payment');
-    }
-    if (order.status !== 'pending' && order.status !== 'paid') {
-      throw settlementConflict('Order is not available for settlement');
-    }
-    if (order.status === 'paid' &&
-        (order.razorpay_payment_id !== payment.id || !order.paid_at)) {
-      throw settlementConflict('Order was settled with a different payment');
-    }
-
-    const { rows: ledgerRows } = await client.query(
-      `SELECT user_id, razorpay_order_id, razorpay_payment_id, amount, status
-       FROM payments WHERE razorpay_payment_id = $1 OR razorpay_order_id = $2`,
-      [payment.id, order.razorpay_order_id]
-    );
-    for (const ledger of ledgerRows) {
-      if (String(ledger.user_id) !== String(order.user_id) ||
-          ledger.razorpay_order_id !== order.razorpay_order_id ||
-          ledger.razorpay_payment_id !== payment.id ||
-          ledger.amount !== payment.amount || ledger.status !== 'captured') {
-        throw settlementConflict('Payment ledger conflicts with the verified settlement');
-      }
-    }
-
-    if (order.status === 'paid') {
-      if (ledgerRows.length !== 1) {
-        throw settlementConflict('Paid order has no matching payment ledger entry');
-      }
-    } else {
-      if (order.razorpay_payment_id || order.paid_at) {
-        throw settlementConflict('Pending order already has settlement details');
-      }
-      if (ledgerRows.length === 0) {
-        const inserted = await client.query(
-          `INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, status)
-           VALUES ($1, $2, $3, $4, 'captured')
-           ON CONFLICT (razorpay_payment_id) DO NOTHING RETURNING id`,
-          [order.user_id, order.razorpay_order_id, payment.id, payment.amount]
-        );
-        if (inserted.rows.length === 0) {
-          // Another transaction inserted this payment ID. Never treat a
-          // uniqueness conflict as proof that its owner and order match.
-          const { rows: existingRows } = await client.query(
-            `SELECT user_id, razorpay_order_id, razorpay_payment_id, amount, status
-             FROM payments WHERE razorpay_payment_id = $1`,
-            [payment.id]
-          );
-          const existing = existingRows[0];
-          if (!existing || String(existing.user_id) !== String(order.user_id) ||
-              existing.razorpay_order_id !== order.razorpay_order_id ||
-              existing.amount !== payment.amount || existing.status !== 'captured') {
-            throw settlementConflict('Payment ID already belongs to another settlement');
-          }
-        }
-      }
-
-      const updatedOrder = await client.query(
-        `UPDATE payment_orders
-         SET status = 'paid', razorpay_payment_id = $2, paid_at = now()
-         WHERE razorpay_order_id = $1 AND status = 'pending'
-         RETURNING razorpay_order_id, razorpay_payment_id, paid_at`,
-        [order.razorpay_order_id, payment.id]
-      );
-      if (updatedOrder.rows.length !== 1 ||
-          updatedOrder.rows[0].razorpay_payment_id !== payment.id ||
-          !updatedOrder.rows[0].paid_at) {
-        throw settlementConflict('Order settlement could not be confirmed');
-      }
-    }
-
-    const { rows } = await client.query(
-      `UPDATE users SET is_paid = true WHERE id = $1
-       RETURNING id, google_sub, name, email, picture, is_paid`,
-      [order.user_id]
-    );
-    u = rows[0];
-    if (!u) throw settlementConflict('Order owner no longer exists');
-
-    await client.query('COMMIT');
-    transactionStarted = false;
+    ({ user: u } = await settleCapturedPayment({
+      payment, expectedUserId: req.user.userId,
+      expectedOrderId: storedOrder.razorpay_order_id,
+    }));
   } catch (err) {
-    if (transactionStarted) await client.query('ROLLBACK').catch(() => {});
-    console.error('Payment settlement error:', err.message);
-    if (err.statusCode === 409) {
+    console.error('Payment settlement error:', err);
+    if (err instanceof SettlementError &&
+        (err.code === 'conflict' || err.code === 'unknown_order')) {
       return res.status(409).json({
         error: 'Payment requires reconciliation. Please contact support before trying again.',
       });
@@ -243,11 +143,9 @@ async function verifyPayment(req, res) {
     return res.status(500).json({
       error: 'Payment received but unlocking hit a snag. Please retry in a moment — you will not be charged again.',
     });
-  } finally {
-    if (client) client.release();
   }
 
-  // Only a committed settlement can refresh the paid cookie.
+  // The service has committed before we refresh the paid cookie.
   const token = signAuthToken({
     sub: u.google_sub, userId: u.id, name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid,
   });
@@ -272,6 +170,9 @@ async function handleWebhook(req, res) {
     console.error('Webhook hit but RAZORPAY_WEBHOOK_SECRET is not set');
     return res.status(500).json({ error: 'Webhook not configured' });
   }
+  if (!Buffer.isBuffer(req.body)) {
+    return res.status(400).json({ error: 'Malformed webhook body' });
+  }
 
   const signature = req.headers['x-razorpay-signature'] || '';
   const expected = crypto.createHmac('sha256', secret).update(req.body).digest('hex');
@@ -291,42 +192,42 @@ async function handleWebhook(req, res) {
   } catch {
     return res.status(400).json({ error: 'Malformed webhook body' });
   }
-
-  console.log(`[webhook] received & signature OK — event: ${event.event}`);
-
-  // We only act on a successful capture. We stamped the order with the userId in
-  // `notes` at create-order time, so we know who to unlock.
-  if (event.event === 'payment.captured') {
-    const payment = event.payload?.payment?.entity;
-    const userId = payment?.notes?.userId;
-    if (payment && userId) {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query(
-          `INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, status)
-           VALUES ($1, $2, $3, $4, 'captured')
-           ON CONFLICT (razorpay_payment_id) DO NOTHING`,
-          [userId, payment.order_id, payment.id, payment.amount]
-        );
-        await client.query(`UPDATE users SET is_paid = true WHERE id = $1`, [userId]);
-        await client.query('COMMIT');
-        console.log(`[webhook] unlocked user ${userId} for payment ${payment.id}`);
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {});
-        console.error('Webhook DB error:', err.message);
-        // 500 → Razorpay will retry the delivery later. That's the desired
-        // behavior: don't acknowledge until we've actually unlocked.
-        return res.status(500).json({ error: 'Processing failed' });
-      } finally {
-        client.release();
-      }
-    }
+  if (!event || typeof event !== 'object' || typeof event.event !== 'string') {
+    return res.status(400).json({ error: 'Malformed webhook event' });
   }
 
-  // 200 tells Razorpay "received, stop retrying" — for both events we handled
-  // and ones we simply don't care about.
-  return res.json({ received: true });
+  if (event.event !== 'payment.captured') {
+    return res.json({ received: true });
+  }
+
+  const payment = event.payload?.payment?.entity;
+  if (!payment || typeof payment.id !== 'string' || !payment.id ||
+      typeof payment.order_id !== 'string' || !payment.order_id ||
+      !Number.isInteger(payment.amount) || payment.amount <= 0 ||
+      typeof payment.currency !== 'string' || !payment.currency ||
+      payment.status !== 'captured') {
+    console.error('[webhook] invalid captured payment payload:', {
+      orderId: payment?.order_id, paymentId: payment?.id,
+    });
+    return res.status(400).json({ error: 'Invalid captured payment payload' });
+  }
+
+  try {
+    const result = await settleCapturedPayment({ payment });
+    console.log(`[webhook] ${result.alreadySettled ? 'confirmed' : 'settled'} order ${result.orderId} payment ${result.paymentId}`);
+    return res.json({ received: true });
+  } catch (err) {
+    console.error('[webhook] payment reconciliation failed:', {
+      orderId: payment.order_id, paymentId: payment.id,
+      code: err instanceof SettlementError ? err.code : 'unexpected',
+      message: err.message, cause: err.cause?.message,
+    });
+    if (err instanceof SettlementError &&
+        (err.code === 'conflict' || err.code === 'invalid_payment')) {
+      return res.status(409).json({ error: 'Payment requires reconciliation' });
+    }
+    return res.status(503).json({ error: 'Payment reconciliation unavailable' });
+  }
 }
 
 module.exports = { createOrder, verifyPayment, handleWebhook };

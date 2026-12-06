@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const Module = require('node:module');
 
 const controllerPath = require.resolve('../src/controllers/paymentController');
+const settlementPath = require.resolve('../src/services/paymentSettlementService');
 const ORDER_ID = 'order_test_123';
 const PAYMENT_ID = 'pay_test_456';
 const SECRET = 'test-payment-secret';
@@ -50,7 +51,9 @@ function loadController({ createOrder, fetchPayment, query, connect }) {
 
   const originalLoad = Module._load;
   delete require.cache[controllerPath];
+  delete require.cache[settlementPath];
   Module._load = function (request, parent, isMain) {
+    if (parent?.filename === settlementPath && request === '../db') return pool;
     if (parent?.filename === controllerPath) {
       if (request === 'razorpay') return RazorpayStub;
       if (request === '../db') return pool;
@@ -71,6 +74,7 @@ function loadController({ createOrder, fetchPayment, query, connect }) {
   } finally {
     Module._load = originalLoad;
     delete require.cache[controllerPath];
+    delete require.cache[settlementPath];
   }
 }
 
@@ -97,6 +101,7 @@ function signedRequest(userId, orderId = ORDER_ID) {
 test.before(() => {
   process.env.RAZORPAY_KEY_ID = 'rzp_test_key';
   process.env.RAZORPAY_KEY_SECRET = SECRET;
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'test-webhook-secret';
 });
 
 test('createOrder records the authenticated owner before returning checkout details', async () => {
@@ -433,4 +438,145 @@ test('connection acquisition failure returns an error without rollback or cookie
   await verifySettlementWithoutSuccess(harness, 500);
   assert.equal(harness.calls.transactions.length, 0);
   assert.equal(harness.state.released, 0);
+});
+
+function webhookRequest(event = { event: 'payment.captured', payload: { payment: { entity: CAPTURED_PAYMENT } } }) {
+  const body = Buffer.from(JSON.stringify(event));
+  return {
+    body,
+    headers: {
+      'x-razorpay-signature': crypto.createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
+        .update(body).digest('hex'),
+    },
+  };
+}
+
+async function deliverWebhook(harness, req) {
+  const oldLog = console.log;
+  const oldError = console.error;
+  const oldWarn = console.warn;
+  console.log = console.error = console.warn = () => {};
+  const res = response();
+  try {
+    await harness.controller.handleWebhook(req, res);
+  } finally {
+    console.log = oldLog;
+    console.error = oldError;
+    console.warn = oldWarn;
+  }
+  return res;
+}
+
+test('webhook-first settlement uses the local owner even when payment notes name another user', async () => {
+  const harness = settlementHarness();
+  const payment = { ...CAPTURED_PAYMENT, notes: { userId: '999' } };
+  const webhookRes = await deliverWebhook(harness, webhookRequest({
+    event: 'payment.captured', payload: { payment: { entity: payment } },
+  }));
+  assert.equal(webhookRes.statusCode, 200);
+  assert.equal(harness.state.order.status, 'paid');
+  assert.equal(harness.state.ledger[0].user_id, 7);
+  assert.equal(harness.calls.cookies.length, 0);
+  assert.equal((await deliverWebhook(harness, webhookRequest({
+    event: 'payment.captured', payload: { payment: { entity: payment } },
+  }))).statusCode, 200);
+  assert.equal(harness.state.ledger.length, 1);
+
+  const browserRes = response();
+  await harness.controller.verifyPayment(signedRequest(7), browserRes);
+  assert.equal(browserRes.statusCode, 200);
+  assert.equal(harness.state.ledger.length, 1);
+  assert.equal(harness.calls.cookies.length, 1);
+});
+
+test('browser-first settlement and duplicate webhook deliveries stay idempotent', async () => {
+  const harness = settlementHarness();
+  await harness.controller.verifyPayment(signedRequest(7), response());
+  const paidAt = harness.state.order.paid_at;
+  const first = await deliverWebhook(harness, webhookRequest());
+  const second = await deliverWebhook(harness, webhookRequest());
+
+  assert.equal(first.statusCode, 200);
+  assert.equal(second.statusCode, 200);
+  assert.equal(harness.state.ledger.length, 1);
+  assert.equal(harness.state.order.paid_at, paidAt);
+  assert.equal(harness.calls.transactions.filter(({ sql }) => sql.includes('INSERT INTO payments')).length, 1);
+  assert.equal(harness.calls.transactions.filter(({ sql }) => sql.includes('UPDATE payment_orders')).length, 1);
+});
+
+test('a second captured payment ID cannot settle an already-paid order', async () => {
+  const harness = settlementHarness();
+  assert.equal((await deliverWebhook(harness, webhookRequest())).statusCode, 200);
+  const paidAt = harness.state.order.paid_at;
+  const secondPayment = { ...CAPTURED_PAYMENT, id: 'pay_second' };
+  const result = await deliverWebhook(harness, webhookRequest({
+    event: 'payment.captured', payload: { payment: { entity: secondPayment } },
+  }));
+
+  assert.equal(result.statusCode, 409);
+  assert.equal(harness.state.ledger.length, 1);
+  assert.equal(harness.state.order.razorpay_payment_id, PAYMENT_ID);
+  assert.equal(harness.state.order.paid_at, paidAt);
+});
+
+test('webhook rejects a ledger with a conflicting owner or order', async () => {
+  for (const changed of [{ user_id: 8 }, { razorpay_order_id: 'order_other' }]) {
+    const harness = settlementHarness({ ledger: [{ ...MATCHING_LEDGER, ...changed }] });
+    const result = await deliverWebhook(harness, webhookRequest());
+    assert.equal(result.statusCode, 409);
+    assert.equal(harness.state.order.status, 'pending');
+  }
+});
+
+test('unknown webhook order and database failure are not acknowledged', async () => {
+  const unknown = settlementHarness({ lockedOrder: null });
+  assert.equal((await deliverWebhook(unknown, webhookRequest())).statusCode, 503);
+  const unavailable = settlementHarness({ connectionError: new Error('pool unavailable') });
+  assert.equal((await deliverWebhook(unavailable, webhookRequest())).statusCode, 503);
+});
+
+test('invalid webhook signature and malformed JSON do not settle', async () => {
+  const harness = settlementHarness();
+  const invalidSignature = webhookRequest();
+  invalidSignature.headers['x-razorpay-signature'] = 'invalid';
+  assert.equal((await deliverWebhook(harness, invalidSignature)).statusCode, 400);
+
+  const body = Buffer.from('{bad json');
+  const malformed = {
+    body,
+    headers: { 'x-razorpay-signature': crypto.createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
+      .update(body).digest('hex') },
+  };
+  assert.equal((await deliverWebhook(harness, malformed)).statusCode, 400);
+  assert.equal((await deliverWebhook(harness, webhookRequest(null))).statusCode, 400);
+  assert.equal(harness.calls.transactions.length, 0);
+});
+
+test('captured webhook requires complete matching payment details', async () => {
+  for (const changed of [
+    { id: undefined }, { order_id: undefined }, { amount: undefined },
+    { currency: undefined }, { status: 'authorized' },
+  ]) {
+    const harness = settlementHarness();
+    const payment = { ...CAPTURED_PAYMENT, ...changed };
+    const result = await deliverWebhook(harness, webhookRequest({
+      event: 'payment.captured', payload: { payment: { entity: payment } },
+    }));
+    assert.equal(result.statusCode, 400);
+    assert.equal(harness.calls.transactions.length, 0);
+  }
+  for (const changed of [{ amount: 4800 }, { currency: 'USD' }]) {
+    const harness = settlementHarness();
+    const result = await deliverWebhook(harness, webhookRequest({
+      event: 'payment.captured', payload: { payment: { entity: { ...CAPTURED_PAYMENT, ...changed } } },
+    }));
+    assert.equal(result.statusCode, 409);
+  }
+});
+
+test('irrelevant signed webhook events are acknowledged without settlement', async () => {
+  const harness = settlementHarness();
+  const result = await deliverWebhook(harness, webhookRequest({ event: 'payment.authorized' }));
+  assert.equal(result.statusCode, 200);
+  assert.equal(harness.calls.transactions.length, 0);
 });
