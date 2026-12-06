@@ -14,6 +14,11 @@ function loadRazorpayScript() {
   });
 }
 
+function readPendingPayment(key) {
+  if (!key) return '';
+  try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
+}
+
 // Self-contained ₹49 unlock button. Used on GeneratePage, SavedPage and the
 // locked DeepDivePage. On success it flips isPaid via setPaidUser, so the next
 // deep dive opens fully (no reload) and the paywall CTAs disappear.
@@ -21,8 +26,20 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
   const { user, setPaidUser } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [unresolvedPayment, setUnresolvedPayment] = useState(null);
+  const pendingKey = user?.email ? `pp_unresolved_payment:${user.email.toLowerCase()}` : null;
+  const pendingMessage = user?.isPaid ? '' :
+    (unresolvedPayment?.key === pendingKey ? unresolvedPayment.message : readPendingPayment(pendingKey));
+
+  function markUnresolved(message) {
+    if (pendingKey) {
+      try { sessionStorage.setItem(pendingKey, message); } catch { /* in-memory state still blocks checkout */ }
+    }
+    setUnresolvedPayment({ key: pendingKey, message });
+  }
 
   async function handleUnlock() {
+    if (loading || pendingMessage) return;
     setError('');
     setLoading(true);
     try {
@@ -50,6 +67,7 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
         theme: { color: '#7c5cff' },
         // 3 + 4. Razorpay hands back the signed receipt → we verify server-side.
         handler: async (response) => {
+          let receivedVerification = false;
           try {
             const verifyRes = await fetch(`${import.meta.env.VITE_API_URL}/api/payment/verify`, {
               method: 'POST',
@@ -57,11 +75,29 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
               credentials: 'include', // sends the auth cookie; server resets it with isPaid=true
               body: JSON.stringify(response),
             });
-            const data = await verifyRes.json();
+            receivedVerification = true;
+            const data = await verifyRes.json().catch(() => ({}));
+            if (verifyRes.status === 202) {
+              markUnresolved(data.message || 'Your payment is awaiting capture. Please check your access shortly.');
+              return;
+            }
+            if (verifyRes.status >= 500) {
+              markUnresolved(data.error || 'We could not confirm your payment. Please check your access before starting another payment.');
+              return;
+            }
             if (!verifyRes.ok) throw new Error(data.error || 'Payment verification failed.');
+            if (!data.user?.isPaid) {
+              markUnresolved('We could not confirm your access. Please check again before starting another payment.');
+              return;
+            }
+            if (pendingKey) {
+              try { sessionStorage.removeItem(pendingKey); } catch { /* storage unavailable */ }
+            }
+            setUnresolvedPayment(null);
             setPaidUser(data.user); // isPaid → true, cards unlock now
           } catch (err) {
-            setError(err.message);
+            if (receivedVerification) setError(err.message);
+            else markUnresolved('We could not confirm your payment. Please check your access before starting another payment.');
           } finally {
             setLoading(false);
           }
@@ -88,14 +124,16 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
     <div className="text-center py-4">
       <button
         onClick={handleUnlock}
-        disabled={loading}
+        disabled={loading || !!pendingMessage}
         className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-500 to-accent-500 hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-full transition-opacity shadow-lg shadow-brand-500/30"
       >
         {loading ? <><Loader2 size={14} className="animate-spin" /> Processing…</> : <><Lock size={14} /> {label}</>}
       </button>
       {error
         ? <p className="text-xs text-red-400 mt-2">{error}</p>
-        : <p className="text-xs text-slate-600 mt-2">{subtext}</p>}
+        : pendingMessage
+          ? <p className="text-xs text-amber-300 mt-2" role="status">{pendingMessage}</p>
+          : <p className="text-xs text-slate-600 mt-2">{subtext}</p>}
     </div>
   );
 }

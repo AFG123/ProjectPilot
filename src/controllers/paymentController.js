@@ -6,8 +6,12 @@ const { signAuthToken, setAuthCookie } = require('../utils/auth');
 // Price is fixed server-side — never trust an amount sent from the browser.
 const UNLOCK_AMOUNT_PAISE = 4900; // ₹49 (Razorpay works in the smallest currency unit)
 
-// Lazily construct the client so the server can still boot if keys are missing
-// during local setup — the error only surfaces when someone actually pays.
+function settlementConflict(reason) {
+  const err = new Error(reason);
+  err.statusCode = 409;
+  return err;
+}
+
 let razorpay;
 function getRazorpay() {
   if (!razorpay) {
@@ -37,6 +41,13 @@ async function createOrder(req, res) {
       notes: { userId: String(req.user.userId), purpose: 'projectpilot_unlock' },
     });
 
+    // Do not expose an order to checkout until its owner is recorded locally.
+    await pool.query(
+      `INSERT INTO payment_orders (razorpay_order_id, user_id, amount, currency, purpose)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [order.id, req.user.userId, order.amount, order.currency, 'projectpilot_unlock']
+    );
+
     return res.json({
       orderId: order.id,
       amount: order.amount,
@@ -44,27 +55,39 @@ async function createOrder(req, res) {
       keyId: process.env.RAZORPAY_KEY_ID, // public key — safe to send to the browser
     });
   } catch (err) {
-    // Razorpay puts the useful detail in err.error.description / err.statusCode,
-    // not always err.message — log all of it so the real cause is visible.
-    console.error('[create-order] Razorpay error:', err?.statusCode, err?.error?.description || err?.message || err);
+    // Gateway and database failures both prevent this order from reaching checkout.
+    console.error('[create-order] gateway or database error:', err?.statusCode, err?.error?.description || err?.message || err);
     return res.status(500).json({ error: 'Could not start payment. Please try again.' });
   }
 }
 
 // POST /api/payment/verify  (requireAuth)
-// Step 4: the browser sends back what Razorpay gave it. We recompute the
-// signature with our SECRET key — if it matches, the payment is genuinely from
-// Razorpay and we can safely flip is_paid. A forged "I paid" request can't pass
-// this check because the attacker never has KEY_SECRET.
+// Step 4: require a locally owned order, then verify the signed Razorpay
+// checkout response, then confirm the payment's status and details with Razorpay.
 async function verifyPayment(req, res) {
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
   if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
     return res.status(400).json({ error: 'Missing payment confirmation fields' });
   }
 
+  let storedOrder;
+  try {
+    const { rows } = await pool.query(
+      'SELECT razorpay_order_id, user_id, amount, currency, purpose FROM payment_orders WHERE razorpay_order_id = $1',
+      [razorpay_order_id]
+    );
+    storedOrder = rows[0];
+  } catch (err) {
+    console.error('Payment order lookup error:', err.message);
+    return res.status(500).json({ error: 'Could not verify payment. Please try again.' });
+  }
+  if (!storedOrder || String(storedOrder.user_id) !== String(req.user.userId)) {
+    return res.status(403).json({ error: 'Payment order does not belong to this account' });
+  }
+
   const expected = crypto
     .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-    .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+    .update(`${storedOrder.razorpay_order_id}|${razorpay_payment_id}`)
     .digest('hex');
 
   // Constant-time compare to avoid leaking the signature via timing.
@@ -77,55 +100,161 @@ async function verifyPayment(req, res) {
     return res.status(400).json({ error: 'Payment verification failed' });
   }
 
-  // ── Atomic unlock ────────────────────────────────────────────────────────
-  // Two writes must succeed together: (1) record the payment in the ledger,
-  // (2) flip users.is_paid. We wrap them in a single DB transaction so it's
-  // all-or-nothing — if the second write fails, BEGIN..ROLLBACK undoes the
-  // first, leaving no half-finished state. The user sees an error and retries.
-  // Re-running is safe: the ledger's UNIQUE razorpay_payment_id + ON CONFLICT
-  // makes a repeat attempt a no-op instead of a double-charge record.
-  const client = await pool.connect();
+  let payment;
   try {
-    await client.query('BEGIN');
+    payment = await getRazorpay().payments.fetch(razorpay_payment_id);
+  } catch (err) {
+    console.error('[verify-payment] Razorpay payment lookup failed:', err?.statusCode, err?.error?.description || err?.message || err);
+    return res.status(503).json({
+      error: 'Could not confirm your payment right now. Please check your access shortly before starting another payment.',
+      retryable: true,
+    });
+  }
 
-    await client.query(
-      `INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, status)
-       VALUES ($1, $2, $3, $4, 'captured')
-       ON CONFLICT (razorpay_payment_id) DO NOTHING`,
-      [req.user.userId, razorpay_order_id, razorpay_payment_id, UNLOCK_AMOUNT_PAISE]
+  // The order is the local source of ownership and purpose. The payment's
+  // order_id links Razorpay's payment to that locally owned unlock order.
+  if (storedOrder.purpose !== 'projectpilot_unlock' ||
+      storedOrder.amount !== UNLOCK_AMOUNT_PAISE || storedOrder.currency !== 'INR' ||
+      payment?.id !== razorpay_payment_id ||
+      payment.order_id !== storedOrder.razorpay_order_id ||
+      payment.amount !== storedOrder.amount || payment.currency !== 'INR') {
+    return res.status(400).json({ error: 'Payment details do not match the unlock order' });
+  }
+
+  if (payment.status === 'authorized') {
+    return res.status(202).json({
+      status: 'pending',
+      message: 'Your payment is awaiting capture. Please check your access shortly before starting another payment.',
+    });
+  }
+  if (payment.status !== 'captured') {
+    return res.status(400).json({ error: 'Payment has not been captured' });
+  }
+
+  // The gateway lookup is complete before acquiring a connection or order lock.
+  let client;
+  let transactionStarted = false;
+  let u;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    transactionStarted = true;
+
+    const { rows: orderRows } = await client.query(
+      `SELECT razorpay_order_id, user_id, amount, currency, purpose, status,
+              razorpay_payment_id, paid_at
+       FROM payment_orders WHERE razorpay_order_id = $1 FOR UPDATE`,
+      [storedOrder.razorpay_order_id]
     );
+    const order = orderRows[0];
+    if (!order || String(order.user_id) !== String(req.user.userId) ||
+        order.amount !== UNLOCK_AMOUNT_PAISE || order.amount !== payment.amount ||
+        order.currency !== 'INR' || order.currency !== payment.currency ||
+        order.purpose !== 'projectpilot_unlock' ||
+        order.razorpay_order_id !== payment.order_id) {
+      throw settlementConflict('Locked order no longer matches the verified payment');
+    }
+    if (order.status !== 'pending' && order.status !== 'paid') {
+      throw settlementConflict('Order is not available for settlement');
+    }
+    if (order.status === 'paid' &&
+        (order.razorpay_payment_id !== payment.id || !order.paid_at)) {
+      throw settlementConflict('Order was settled with a different payment');
+    }
+
+    const { rows: ledgerRows } = await client.query(
+      `SELECT user_id, razorpay_order_id, razorpay_payment_id, amount, status
+       FROM payments WHERE razorpay_payment_id = $1 OR razorpay_order_id = $2`,
+      [payment.id, order.razorpay_order_id]
+    );
+    for (const ledger of ledgerRows) {
+      if (String(ledger.user_id) !== String(order.user_id) ||
+          ledger.razorpay_order_id !== order.razorpay_order_id ||
+          ledger.razorpay_payment_id !== payment.id ||
+          ledger.amount !== payment.amount || ledger.status !== 'captured') {
+        throw settlementConflict('Payment ledger conflicts with the verified settlement');
+      }
+    }
+
+    if (order.status === 'paid') {
+      if (ledgerRows.length !== 1) {
+        throw settlementConflict('Paid order has no matching payment ledger entry');
+      }
+    } else {
+      if (order.razorpay_payment_id || order.paid_at) {
+        throw settlementConflict('Pending order already has settlement details');
+      }
+      if (ledgerRows.length === 0) {
+        const inserted = await client.query(
+          `INSERT INTO payments (user_id, razorpay_order_id, razorpay_payment_id, amount, status)
+           VALUES ($1, $2, $3, $4, 'captured')
+           ON CONFLICT (razorpay_payment_id) DO NOTHING RETURNING id`,
+          [order.user_id, order.razorpay_order_id, payment.id, payment.amount]
+        );
+        if (inserted.rows.length === 0) {
+          // Another transaction inserted this payment ID. Never treat a
+          // uniqueness conflict as proof that its owner and order match.
+          const { rows: existingRows } = await client.query(
+            `SELECT user_id, razorpay_order_id, razorpay_payment_id, amount, status
+             FROM payments WHERE razorpay_payment_id = $1`,
+            [payment.id]
+          );
+          const existing = existingRows[0];
+          if (!existing || String(existing.user_id) !== String(order.user_id) ||
+              existing.razorpay_order_id !== order.razorpay_order_id ||
+              existing.amount !== payment.amount || existing.status !== 'captured') {
+            throw settlementConflict('Payment ID already belongs to another settlement');
+          }
+        }
+      }
+
+      const updatedOrder = await client.query(
+        `UPDATE payment_orders
+         SET status = 'paid', razorpay_payment_id = $2, paid_at = now()
+         WHERE razorpay_order_id = $1 AND status = 'pending'
+         RETURNING razorpay_order_id, razorpay_payment_id, paid_at`,
+        [order.razorpay_order_id, payment.id]
+      );
+      if (updatedOrder.rows.length !== 1 ||
+          updatedOrder.rows[0].razorpay_payment_id !== payment.id ||
+          !updatedOrder.rows[0].paid_at) {
+        throw settlementConflict('Order settlement could not be confirmed');
+      }
+    }
 
     const { rows } = await client.query(
       `UPDATE users SET is_paid = true WHERE id = $1
        RETURNING id, google_sub, name, email, picture, is_paid`,
-      [req.user.userId]
+      [order.user_id]
     );
+    u = rows[0];
+    if (!u) throw settlementConflict('Order owner no longer exists');
 
     await client.query('COMMIT');
-
-    const u = rows[0];
-    // Re-issue the cookie with isPaid=true so the unlock takes effect everywhere
-    // without forcing a re-login. The old cookie is overwritten.
-    const token = signAuthToken({
-      sub: u.google_sub, userId: u.id, name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid,
-    });
-    setAuthCookie(res, token);
-
-    return res.json({
-      user: { name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid },
-    });
+    transactionStarted = false;
   } catch (err) {
-    // Roll back so we never leave a payment recorded without the unlock (or vice
-    // versa). The webhook is the safety net: Razorpay re-sends the event until
-    // we 200 it, so even a transient DB blip here gets reconciled automatically.
-    await client.query('ROLLBACK').catch(() => {});
-    console.error('Payment verify DB error:', err.message);
+    if (transactionStarted) await client.query('ROLLBACK').catch(() => {});
+    console.error('Payment settlement error:', err.message);
+    if (err.statusCode === 409) {
+      return res.status(409).json({
+        error: 'Payment requires reconciliation. Please contact support before trying again.',
+      });
+    }
     return res.status(500).json({
       error: 'Payment received but unlocking hit a snag. Please retry in a moment — you will not be charged again.',
     });
   } finally {
-    client.release(); // always hand the connection back to the pool
+    if (client) client.release();
   }
+
+  // Only a committed settlement can refresh the paid cookie.
+  const token = signAuthToken({
+    sub: u.google_sub, userId: u.id, name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid,
+  });
+  setAuthCookie(res, token);
+  return res.json({
+    user: { name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid },
+  });
 }
 
 // POST /api/payment/webhook  (NO auth cookie — Razorpay's servers call this)
