@@ -147,7 +147,8 @@ async function verifyPayment(req, res) {
 
   // The service has committed before we refresh the paid cookie.
   const token = signAuthToken({
-    sub: u.google_sub, userId: u.id, name: u.name, email: u.email, picture: u.picture, isPaid: u.is_paid,
+    sub: u.google_sub, userId: u.id, name: u.name, email: u.email, picture: u.picture,
+    isPaid: u.is_paid, accountCreatedAt: req.user.accountCreatedAt,
   });
   setAuthCookie(res, token);
   return res.json({

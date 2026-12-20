@@ -1,0 +1,1220 @@
+{
+  "info": {
+    "_postman_id": "2aa99410-37dd-4c4c-9cc1-e35f0db58d12",
+    "name": "ProjectPilot V2 - Payment Security Tests",
+    "description": "Local payment API checks. Read testing/postman/README.md before sending synthetic webhook requests. Only test-mode gateway payments; cookie authentication.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01a Register user A",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/register",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "register"
+          ]
+        },
+        "description": "Run only for a new disposable local account. Existing account returns 400; then use login.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{user_a_email}}\",\"password\":\"{{user_a_password}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "01b Register user B",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/register",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "register"
+          ]
+        },
+        "description": "Disposable second account. Registering changes the Postman cookie to B; log in as A before creating the target order.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{user_b_email}}\",\"password\":\"{{user_b_password}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "01c Login user A",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/login",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "login"
+          ]
+        },
+        "description": "Returns an httpOnly token cookie. isPaid may be true on a reused test account; use fresh accounts for false assertions.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{user_a_email}}\",\"password\":\"{{user_a_password}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "01d Current user",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/auth/me",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "me"
+          ]
+        },
+        "description": "Requires Postman cookie jar from login A. No bearer token."
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('Current user object', () => { pm.expect(body.user.email).to.eql(pm.environment.get('user_a_email').toLowerCase()); pm.expect(body.user.isPaid).to.be.a('boolean'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Create payment order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/create-order",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "create-order"
+          ]
+        },
+        "description": "Needs test-mode Razorpay credentials and local DB. No payment occurs. First order is stored as order_a_id; later order as relationship_order_id.",
+        "body": {
+          "mode": "raw",
+          "raw": "{}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('Fixed unlock order', () => { pm.expect(body.orderId).to.be.a('string'); pm.expect(body.amount).to.eql(4900); pm.expect(body.currency).to.eql('INR'); pm.expect(body.keyId).to.be.a('string'); });",
+              "if (pm.response.code === 200) { pm.environment.set('razorpay_order_id', body.orderId); if (!pm.environment.get('order_a_id')) pm.environment.set('order_a_id', body.orderId); else pm.environment.set('relationship_order_id', body.orderId); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Verify valid payment",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Requires genuine test-mode captured payment ID and checkout signature for order_a_id. Performs gateway Payments API lookup.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"{{razorpay_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(true); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Invalid checkout HMAC",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Owned local order required. Signature is deliberately invalid; gateway lookup must not run.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"bad_signature\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"Payment verification failed\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05a Login user B",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/login",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "auth",
+            "login"
+          ]
+        },
+        "description": "Run immediately before 05 Cross-account replay. It replaces the host's token cookie.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"{{user_b_email}}\",\"password\":\"{{user_b_password}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Cross-account replay",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "First run 05a Login B, then send A's valid order/payment tuple. Ownership rejection occurs before HMAC and gateway lookup.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"{{razorpay_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"does not belong\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 Unknown local order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Log in as A or B. The order ID must be absent from payment_orders.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{unknown_order_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"{{razorpay_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"does not belong\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Amount mismatch (synthetic webhook)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Local-only synthetic signed captured event with amount other than 4900 for an existing pending local order. Tests webhook/service rejection, not Payments API.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"reconciliation\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 Currency mismatch (synthetic webhook)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Local-only synthetic signed captured event with currency other than INR for an existing pending local order. Tests webhook/service rejection, not Payments API.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"reconciliation\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 Authorized payment pending",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Requires genuine test-mode authorized payment and corresponding signature. Automatic capture can make this state transient.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{authorized_payment_id}}\",\"razorpay_signature\":\"{{authorized_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+              "const body = pm.response.json();",
+              "pm.test('No entitlement; pending message', () => { pm.expect(body.status).to.eql('pending'); pm.expect(body.message).to.be.a('string'); pm.expect(body.user).to.be.undefined; });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 Captured payment",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Requires genuine captured test-mode payment. Can also act as a repeat of request 03.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"{{razorpay_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(true); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11 Failed payment",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Requires a genuine fetchable failed test-mode payment with a valid signed tuple. Failed Checkout may not provide one; use mocked gateway tests if unavailable.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{failed_payment_id}}\",\"razorpay_signature\":\"{{failed_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"not been captured\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12 Duplicate browser verification",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Repeat identical real captured tuple. Inspect DB: one ledger row and unchanged paid_at.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{order_a_id}}\",\"razorpay_payment_id\":\"{{razorpay_payment_id}}\",\"razorpay_signature\":\"{{razorpay_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('User response', () => { pm.expect(body.user).to.be.an('object'); pm.expect(body.user.isPaid).to.eql(true); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "13 Valid signed webhook",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Synthetic local-only captured event for a dedicated pending local order. Sign exact raw body using helper. This WILL grant local paid entitlement without gateway confirmation.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('Acknowledged', () => pm.expect(body.received).to.eql(true));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "14 Invalid webhook signature",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Local-only. Use valid JSON body; header is deliberately wrong. No settlement.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"Invalid webhook signature\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "15 Duplicate webhook delivery",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Replay exact request 13 raw body and signature. Inspect DB for one ledger row and unchanged paid_at.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('Acknowledged again', () => pm.expect(body.received).to.eql(true));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "16 Unknown webhook order",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Sign a synthetic captured event whose order_id is absent from local payment_orders. Never acknowledge as settled.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 503', () => pm.response.to.have.status(503));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"unavailable\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "17 Malformed webhook payload",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Razorpay-Signature",
+            "value": "{{webhook_signature}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/webhook",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "webhook"
+          ]
+        },
+        "description": "Sign malformed one-line raw body (for example {broken) so HMAC passes, then JSON parsing fails.",
+        "body": {
+          "mode": "raw",
+          "raw": "{{webhook_raw_body}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const url = pm.environment.get('base_url') || '';",
+              "if (!/^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/i.test(url) ||",
+              "    pm.environment.get('local_database_name') !== 'projectpilot_payment_test' ||",
+              "    pm.environment.get('allow_synthetic_webhooks') !== 'true') {",
+              "  pm.execution.skipRequest();",
+              "  throw new Error('Synthetic webhook tests require a loopback URL, the isolated local test database, and explicit opt-in.');",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"Malformed webhook body\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "18 Incorrect payment/order relationship",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Origin",
+            "value": "{{client_origin}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/payment/verify",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "payment",
+            "verify"
+          ]
+        },
+        "description": "Login as A. Use a second locally owned order B, a genuine test-mode payment of order A, and helper checkout mode to sign B|paymentA. HMAC passes; fetched Razorpay order_id differs from stored B.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"razorpay_order_id\":\"{{relationship_order_id}}\",\"razorpay_payment_id\":\"{{relationship_payment_id}}\",\"razorpay_signature\":\"{{relationship_signature}}\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": [],
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 400', () => pm.response.to.have.status(400));",
+              "const body = pm.response.json();",
+              "pm.test('Error explains rejection', () => pm.expect(body.error).to.include(\"do not match\"));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

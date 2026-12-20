@@ -5,9 +5,13 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const isProd = process.env.NODE_ENV === 'production';
 
 // Single source of truth for the JWT shape, so login and payment stay in sync.
-function signAuthToken({ sub, userId, name, email, picture, isPaid }) {
+function signAuthToken({ sub, userId, name, email, picture, isPaid, accountCreatedAt }) {
+  const createdAt = new Date(accountCreatedAt);
+  if (!accountCreatedAt || Number.isNaN(createdAt.getTime())) {
+    throw new Error('A valid account creation time is required to sign an auth token');
+  }
   return jwt.sign(
-    { sub, userId, name, email, picture, isPaid },
+    { sub, userId, name, email, picture, isPaid, accountCreatedAt: createdAt.toISOString() },
     process.env.JWT_SECRET,
     { expiresIn: '7d' }
   );

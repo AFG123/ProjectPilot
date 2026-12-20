@@ -44,11 +44,11 @@ async function register(req, res) {
     const { rows } = await pool.query(
       `INSERT INTO users (name, email, password_hash)
        VALUES ($1, $2, $3)
-       RETURNING id, is_paid`,
+       RETURNING id, is_paid, created_at`,
       [username, normalizedEmail, passwordHash]
     );
 
-    const { id: userId, is_paid: isPaid } = rows[0];
+    const { id: userId, is_paid: isPaid, created_at: accountCreatedAt } = rows[0];
 
     // Issue JWT cookie so the user is immediately signed in after registration
     const token = signAuthToken({
@@ -58,6 +58,7 @@ async function register(req, res) {
       email: normalizedEmail,
       picture: null,
       isPaid: !!isPaid,
+      accountCreatedAt,
     });
     setAuthCookie(res, token);
 
@@ -87,7 +88,7 @@ async function login(req, res) {
 
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, email, picture, password_hash, is_paid, google_sub
+      `SELECT id, name, email, picture, password_hash, is_paid, google_sub, created_at
        FROM users
        WHERE lower(email) = $1`,
       [normalizedEmail]
@@ -118,6 +119,7 @@ async function login(req, res) {
       email: user.email,
       picture: user.picture,
       isPaid: !!user.is_paid,
+      accountCreatedAt: user.created_at,
     });
     setAuthCookie(res, token);
 
@@ -151,14 +153,14 @@ async function googleAuth(req, res) {
 
     // Check if account already exists by either google_sub or email
     const { rows: existing } = await pool.query(
-      `SELECT id, name, email, picture, is_paid, google_sub, password_hash
+      `SELECT id, name, email, picture, is_paid, google_sub, password_hash, created_at
        FROM users
        WHERE google_sub = $1 OR lower(email) = $2
        LIMIT 1`,
       [sub, normalizedEmail]
     );
 
-    let userId, isPaid, userName, userPicture;
+    let userId, isPaid, userName, userPicture, userEmail, accountCreatedAt;
 
     if (existing.length > 0) {
       const user = existing[0];
@@ -166,6 +168,8 @@ async function googleAuth(req, res) {
       isPaid = user.is_paid;
       userName = user.name || name;
       userPicture = picture || user.picture;
+      userEmail = user.email;
+      accountCreatedAt = user.created_at;
 
       // Link Google account to this existing user (updates google_sub and profile picture)
       // Preserves existing password_hash, payment status, and history
@@ -182,13 +186,15 @@ async function googleAuth(req, res) {
       const { rows: inserted } = await pool.query(
         `INSERT INTO users (google_sub, name, email, picture)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, is_paid`,
+         RETURNING id, is_paid, created_at`,
         [sub, name, normalizedEmail, picture]
       );
       userId = inserted[0].id;
       isPaid = inserted[0].is_paid;
       userName = name;
       userPicture = picture;
+      userEmail = normalizedEmail;
+      accountCreatedAt = inserted[0].created_at;
     }
 
     // Token goes into an httpOnly cookie — never returned in the body, so the
@@ -197,16 +203,17 @@ async function googleAuth(req, res) {
       sub,
       userId,
       name: userName,
-      email: normalizedEmail,
+      email: userEmail,
       picture: userPicture,
       isPaid: !!isPaid,
+      accountCreatedAt,
     });
     setAuthCookie(res, token);
 
     return res.json({
       user: {
         name: userName,
-        email: normalizedEmail,
+        email: userEmail,
         picture: userPicture,
         isPaid: !!isPaid,
       },
@@ -221,25 +228,15 @@ async function googleAuth(req, res) {
 // load, since it can no longer read the JWT itself. req.user comes from the
 // verified cookie.
 //
-// We re-read is_paid from the DB here (not just trust the cookie) so a webhook
-// that unlocked the user AFTER their cookie was issued still takes effect on
-// their next visit. If it changed, we re-sign the cookie so the rest of the
-// app (deep-dive gate, etc.) sees the fresh value too.
-async function me(req, res) {
-  const { sub, userId, name, email, picture, isPaid: cookieIsPaid } = req.user;
-  try {
-    const { rows } = await pool.query('SELECT is_paid FROM users WHERE id = $1', [userId]);
-    const isPaid = !!rows[0]?.is_paid;
-    if (isPaid !== !!cookieIsPaid) {
-      const token = signAuthToken({ sub, userId, name, email, picture, isPaid });
-      setAuthCookie(res, token);
-    }
-    return res.json({ user: { name, email, picture, isPaid } });
-  } catch (err) {
-    // DB hiccup — fall back to the cookie's value rather than failing the page.
-    console.error('me reconcile error:', err.message);
-    return res.json({ user: { name, email, picture, isPaid: !!cookieIsPaid } });
+// requireAuth has already checked the account and read its current entitlement.
+// Refresh a stale cookie after a webhook changes is_paid.
+function me(req, res) {
+  const { sub, userId, name, email, picture, isPaid, tokenIsPaid, accountCreatedAt } = req.user;
+  if (isPaid !== tokenIsPaid) {
+    const token = signAuthToken({ sub, userId, name, email, picture, isPaid, accountCreatedAt });
+    setAuthCookie(res, token);
   }
+  return res.json({ user: { name, email, picture, isPaid } });
 }
 
 // POST /api/auth/logout — clears the cookie server-side.

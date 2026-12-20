@@ -27,3 +27,8 @@ docs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local production review and manual webhook payload artifacts
+/schema.sql
+/scripts/reset-neon-test-data.review.sql
+/testing/postman/webhook-*.json

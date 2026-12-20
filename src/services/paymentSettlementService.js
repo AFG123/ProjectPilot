@@ -29,6 +29,7 @@ async function settleCapturedPayment({ payment, expectedUserId = null, expectedO
 
   let client;
   let transactionStarted = false;
+  let rollbackError;
   try {
     client = await pool.connect();
     await client.query('BEGIN');
@@ -127,11 +128,16 @@ async function settleCapturedPayment({ payment, expectedUserId = null, expectedO
     transactionStarted = false;
     return { user, orderId: order.razorpay_order_id, paymentId: payment.id, alreadySettled };
   } catch (err) {
-    if (transactionStarted) await client.query('ROLLBACK').catch(() => {});
-    if (err instanceof SettlementError) throw err;
-    throw new SettlementError('database_unavailable', 'Payment settlement database failure', err);
+    if (transactionStarted) {
+      try { await client.query('ROLLBACK'); }
+      catch (error) { rollbackError = error; }
+    }
+    const settlementError = err instanceof SettlementError ? err :
+      new SettlementError('database_unavailable', 'Payment settlement database failure', err);
+    if (rollbackError) settlementError.rollbackError = rollbackError;
+    throw settlementError;
   } finally {
-    if (client) client.release();
+    if (client) client.release(rollbackError);
   }
 }
 
