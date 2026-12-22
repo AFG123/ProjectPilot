@@ -1,217 +1,176 @@
-import { useState, useEffect } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Zap, ChevronDown, ChevronUp, ArrowRight, Loader2, Clock, Briefcase, Lock, Check } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { ArrowRight, ChevronDown } from 'lucide-react';
+import { useAuth } from '../context/useAuth';
 import UnlockButton from '../components/UnlockButton';
+import { Alert, Badge, Button, EmptyState, Skeleton } from '../design/components';
+import './saved.css';
 
-// Stale-while-revalidate cache so re-opening My Projects shows instantly instead
-// of waiting on a cold Neon query. We render the cached list, then refresh in the
-// background. Session-scoped (clears on tab close) — fresh enough, never stale long.
 const CACHE_KEY = 'pp_generations_cache';
+const DIFFICULTY_TONE = { Easy: 'success', Medium: 'warning', Hard: 'error' };
+
 function readCache() {
-  try { return JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null'); } catch { return null; }
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+    return Array.isArray(cached?.generations) ? cached : null;
+  } catch { return null; }
 }
 
-const DIFF_COLORS = {
-  Easy: 'text-green-400 bg-green-500/10',
-  Medium: 'text-yellow-400 bg-yellow-500/10',
-  Hard: 'text-red-400 bg-red-500/10',
-};
-
-function formatDate(dateStr) {
-  return new Date(dateStr).toLocaleDateString('en-IN', {
+function GenerationDate({ value }) {
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return <time dateTime={date.toISOString()}>{date.toLocaleDateString('en-IN', {
     day: 'numeric', month: 'short', year: 'numeric',
-  });
+  })}</time>;
+}
+
+function Difficulty({ value }) {
+  return value ? <Badge tone={DIFFICULTY_TONE[value]}>{value}</Badge> : null;
+}
+
+function GenerationCard({ generation, open, panelId, onToggle }) {
+  const { projects = [], skills, target_role: role, time_available: duration, created_at: date, skill_gap: gap } = generation;
+  const headingId = useId();
+  return <article className="ds-spec pp-run-card" aria-labelledby={headingId}>
+    <header>
+      <div className="pp-run-meta"><GenerationDate value={date} />{duration && <span>{duration}</span>}</div>
+      <h3 id={headingId}>{role}</h3>
+      <p>{projects.length} {projects.length === 1 ? 'project' : 'projects'}</p>
+    </header>
+    {skills?.length > 0 && <ul className="ds-tags" aria-label="Skills entered">
+      {skills.map(({ name, level }, index) => <li key={index}><Badge>{name}{level && ' · ' + level}</Badge></li>)}
+    </ul>}
+    {projects.length > 0 && <ul className="pp-run-preview" aria-label="Project preview">
+      {projects.slice(0, 3).map((project, index) => <li key={index}><span>{project.name}</span><Difficulty value={project.difficulty} /></li>)}
+    </ul>}
+    {gap && <Alert tone="warning" title="What to learn next">{gap}</Alert>}
+    <Button variant={open ? 'secondary' : 'outline'} aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
+      {open ? 'Close generation' : 'Open generation'} <ChevronDown size={16} aria-hidden="true" />
+    </Button>
+  </article>;
+}
+
+function GenerationDetail({ generation, id, paid, freeProject, onOpenProject }) {
+  const { projects = [], target_role: role, created_at: date } = generation;
+  return <section className="ds-spec pp-run-detail" id={id} aria-labelledby={id + '-heading'}>
+    <header><h3 id={id + '-heading'}>{role} recommendations</h3><GenerationDate value={date} /></header>
+    {projects.length === 0 ? <p>This generation has no project recommendations.</p> :
+      <ol className="pp-library-projects">
+        {projects.map((project, index) => {
+          const unlocked = paid || project.name === freeProject;
+          return <li key={index}>
+            <div className="pp-library-project-heading">
+              <h4>{project.name}</h4>
+              <div className="pp-run-meta"><Difficulty value={project.difficulty} />
+                {project.estimatedTime && <Badge>{project.estimatedTime}</Badge>}
+                {unlocked && <Badge tone="success">Unlocked</Badge>}
+              </div>
+            </div>
+            {project.description && <p>{project.description}</p>}
+            {project.techStack?.length > 0 && <ul className="ds-tags" aria-label="Technologies">
+              {project.techStack.map((tech, techIndex) => <li key={techIndex}><Badge>{tech}</Badge></li>)}
+            </ul>}
+            <Button variant="outline" onClick={() => onOpenProject(generation, index)}
+              aria-label={`${unlocked ? 'Open' : 'Preview'} build plan for ${project.name}`}>
+              {unlocked ? 'Open build plan' : 'Preview build plan'} <ArrowRight size={16} aria-hidden="true" />
+            </Button>
+          </li>;
+        })}
+      </ol>}
+  </section>;
 }
 
 export default function SavedPage() {
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, sessionExpired, sessionCheckFailed, sessionFetch } = useAuth();
   const navigate = useNavigate();
-  const cached = readCache();
-  const [generations, setGenerations] = useState(cached?.generations || []);
-  // The one project a non-paid user unlocked for free (paid users → all unlocked).
-  const [freeProject, setFreeProject] = useState(cached?.freeDeepDiveProject ?? null);
-  const [loading, setLoading] = useState(!cached); // only spin on the first-ever load
+  const [history, setHistory] = useState(readCache);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const generations = history?.generations || [];
 
   useEffect(() => { document.title = 'My Projects · ProjectPilot'; }, []);
 
   useEffect(() => {
-    // Wait for the cookie-based auth check to finish before deciding.
     if (authLoading) return;
-    if (!user) { navigate('/'); return; }
-    // Revalidate in the background; the cached list (if any) is already on screen.
-    fetch(`${import.meta.env.VITE_API_URL}/api/generations`, {
-      credentials: 'include', // sends the auth cookie
-    })
-      .then(r => r.json())
-      .then(data => {
-        if (data.error) throw new Error(data.error);
-        setGenerations(data.generations);
-        setFreeProject(data.freeDeepDiveProject ?? null);
-        sessionStorage.setItem(CACHE_KEY, JSON.stringify({
-          generations: data.generations,
-          freeDeepDiveProject: data.freeDeepDiveProject ?? null,
-        }));
-      })
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
-  }, [user, authLoading]);
+    if (!user) return;
+    const controller = new AbortController();
 
-  function handleProjectClick(gen, index) {
-    sessionStorage.setItem('pp_projects', JSON.stringify(gen.projects));
+    async function loadHistory() {
+      try {
+        const response = await sessionFetch('/api/generations', {
+          signal: controller.signal,
+        });
+        if (response.status === 401) return;
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(data?.generations)) {
+          throw new Error(data?.error || 'Could not load your project history.');
+        }
+        if (controller.signal.aborted) return;
+        const result = { generations: data.generations, freeDeepDiveProject: data.freeDeepDiveProject ?? null };
+        setHistory(result);
+        setError('');
+        try { sessionStorage.setItem(CACHE_KEY, JSON.stringify(result)); } catch { /* History remains available this visit. */ }
+      } catch (problem) {
+        if (!controller.signal.aborted) setError(problem.message);
+      }
+    }
+
+    loadHistory();
+    return () => controller.abort();
+  }, [user, authLoading, sessionFetch, retry]);
+
+  function openProject(generation, index) {
+    sessionStorage.setItem('pp_projects', JSON.stringify(generation.projects));
     sessionStorage.setItem('pp_profile', JSON.stringify({
-      skills: gen.skills,
-      targetRole: gen.target_role,
-      company: gen.company || '',
-      timeAvailable: gen.time_available,
+      skills: generation.skills,
+      targetRole: generation.target_role,
+      company: generation.company || '',
+      timeAvailable: generation.time_available,
     }));
     navigate(`/project/${index}`);
   }
 
-  return (
-    <div className="min-h-screen bg-surface pt-20">
-      <div className="max-w-3xl mx-auto px-4 py-10">
-        <div className="mb-8">
-          <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-300 transition-colors mb-6">
-            <Zap size={12} /> ProjectPilot
-          </Link>
-          <h1 className="font-display text-3xl font-bold text-white tracking-tight">My Projects</h1>
-          <p className="text-slate-400 mt-1.5 text-sm">Your past generations — pick up where you left off.</p>
-        </div>
+  return <main className="ds pp-saved">
+    <div className="ds-container">
+      <header className="pp-library-intro">
+        <div><h1>My Projects</h1><p>Revisit ideas you generated while signed in and open their build plans.</p></div>
+        <Link className="ds-button primary" to="/generate">Generate new projects <ArrowRight size={16} aria-hidden="true" /></Link>
+      </header>
 
-        {/* Unlock banner — every idea is free; this unlocks the full deep dives */}
-        {!loading && !user?.isPaid && generations.length > 0 && (
-          <div className="glass-card rounded-2xl p-5 mb-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="text-center sm:text-left">
-              <p className="text-sm font-semibold text-white">Unlock the full build plan for every project</p>
-              <p className="text-xs text-slate-500 mt-0.5">One-time ₹49 · every deep dive across all your generations, forever</p>
-            </div>
-            <UnlockButton label="Unlock all deep dives · ₹49" subtext="One-time · Instant access" />
+      {!authLoading && !user ? <div role="status"><Alert tone={sessionCheckFailed ? 'error' : 'info'}
+        title={sessionCheckFailed ? 'Could not check your session' : sessionExpired ? 'Your session ended' : 'Sign in to view My Projects'}>
+        <p>{sessionCheckFailed ? 'Reload this page to try again.' : 'Sign in to see your saved project history.'}</p>
+        {!sessionCheckFailed && <Link className="ds-button outline" to="/login">Sign in</Link>}
+      </Alert></div> : authLoading || (!history && !error) ? <div className="ds-spec"><Skeleton label="Loading your project history" /></div> : <>
+        {error && <div role="alert"><Alert tone="error" title="Could not refresh your project history">
+          <p>{error}{generations.length > 0 && ' The runs shown below are from your last successful load.'}</p>
+          <Button variant="outline" onClick={() => { setError(''); setRetry((value) => value + 1); }}>Try again</Button>
+        </Alert></div>}
+        {!error && generations.length === 0 && <EmptyState title="Your library is empty">Generate your first set of project ideas to see it here.</EmptyState>}
+
+        {generations.length > 0 && <section className="pp-library-section" aria-labelledby="recent-runs">
+          <h2 id="recent-runs">Recent generations</h2>
+          <div className="pp-run-grid">
+            {generations.map((generation) => {
+              const panelId = 'generation-' + generation.id;
+              const open = expanded === generation.id;
+              return <Fragment key={generation.id}>
+                <GenerationCard generation={generation} open={open} panelId={panelId}
+                  onToggle={() => setExpanded(open ? null : generation.id)} />
+                <div className="pp-run-panel" id={panelId} hidden={!open}>
+                  {open && <GenerationDetail generation={generation} id={panelId + '-detail'}
+                    paid={user.isPaid} freeProject={history.freeDeepDiveProject} onOpenProject={openProject} />}
+                </div>
+              </Fragment>;
+            })}
           </div>
-        )}
-
-        {loading && (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 size={24} className="animate-spin text-brand-400" />
-          </div>
-        )}
-
-        {error && (
-          <p className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3">{error}</p>
-        )}
-
-        {!loading && !error && generations.length === 0 && (
-          <div className="glass-card rounded-2xl p-12 text-center border-dashed">
-            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-brand-500/30 to-accent-500/20 flex items-center justify-center mx-auto mb-4">
-              <Zap size={22} className="text-brand-100" />
-            </div>
-            <p className="text-sm font-medium text-white mb-1">No saved generations yet</p>
-            <p className="text-xs text-slate-500 mb-4">Generate your first set of project ideas to see them here.</p>
-            <Link
-              to="/generate"
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-500 to-accent-500 hover:opacity-90 text-white text-sm font-medium rounded-full transition-opacity"
-            >
-              Generate projects <ArrowRight size={14} />
-            </Link>
-          </div>
-        )}
-
-        <div className="space-y-3">
-          {generations.map((gen) => {
-            const isOpen = expanded === gen.id;
-            return (
-              <div key={gen.id} className="glass-card rounded-2xl overflow-hidden">
-                <button
-                  onClick={() => setExpanded(isOpen ? null : gen.id)}
-                  className="w-full flex items-center justify-between gap-4 p-5 text-left hover:bg-white/[0.02] transition-colors"
-                >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-500/30 to-accent-500/20 flex items-center justify-center flex-shrink-0">
-                      <Briefcase size={16} className="text-brand-100" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">{gen.target_role}</p>
-                      <div className="flex items-center gap-3 mt-0.5 flex-wrap">
-                        <span className="text-xs text-slate-500">{gen.projects?.length ?? 0} projects</span>
-                        {gen.time_available && (
-                          <>
-                            <span className="text-xs text-slate-600">·</span>
-                            <span className="text-xs text-slate-500">{gen.time_available}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 flex-shrink-0">
-                    {/* Generation date — cleanly separated as its own chip */}
-                    <span className="flex items-center gap-1.5 text-xs text-slate-400 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/[0.06] whitespace-nowrap">
-                      <Clock size={11} className="text-brand-400" /> {formatDate(gen.created_at)}
-                    </span>
-                    {isOpen
-                      ? <ChevronUp size={16} className="text-slate-500" />
-                      : <ChevronDown size={16} className="text-slate-500" />}
-                  </div>
-                </button>
-
-                {isOpen && (
-                  <div className="border-t border-surface-border px-5 pb-5 pt-4 space-y-3">
-                    {gen.skill_gap && (
-                      <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-500/8 border border-amber-500/20">
-                        <span className="text-amber-400 text-base leading-none mt-0.5">⚡</span>
-                        <p className="text-xs text-amber-200/80 leading-relaxed">{gen.skill_gap}</p>
-                      </div>
-                    )}
-                    {gen.projects?.map((p, i) => {
-                      // Unlocked = the deep dive opens without hitting the paywall:
-                      // paid users → all; non-paid → only their one free project.
-                      const unlocked = user?.isPaid || p.name === freeProject;
-                      return (
-                      <div
-                        key={i}
-                        onClick={() => handleProjectClick(gen, i)}
-                        className="rounded-xl border border-surface-border bg-surface hover:border-brand-500/40 transition-all cursor-pointer group p-4"
-                      >
-                        <div className="flex items-start justify-between gap-3 mb-2">
-                          <h3 className="font-display text-base font-semibold text-white leading-snug group-hover:text-brand-400 transition-colors">{p.name}</h3>
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
-                            {/* Unlock status — so they jump straight to the open one */}
-                            {unlocked ? (
-                              <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full text-green-400 bg-green-500/10 border border-green-500/20">
-                                <Check size={10} /> Unlocked
-                              </span>
-                            ) : (
-                              <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full text-slate-400 bg-white/[0.04] border border-white/[0.08]">
-                                <Lock size={10} /> Locked
-                              </span>
-                            )}
-                            <span className={`text-xs px-2 py-0.5 rounded-full ${DIFF_COLORS[p.difficulty] || 'text-slate-400 bg-white/5'}`}>
-                              {p.difficulty}
-                            </span>
-                          </div>
-                        </div>
-                        <p className="text-xs text-slate-400 leading-relaxed mb-2">{p.description}</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {p.techStack?.map(t => (
-                            <span key={t} className="text-xs px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-slate-400">{t}</span>
-                          ))}
-                        </div>
-                        <div className="flex items-center justify-end mt-2">
-                          <span className="flex items-center gap-1 text-xs text-brand-400 opacity-0 group-hover:opacity-100 transition-opacity font-medium">
-                            {unlocked ? 'Open deep dive' : 'Preview & unlock'} <ArrowRight size={11} />
-                          </span>
-                        </div>
-                      </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+          {!user.isPaid && <aside className="ds-spec pp-library-unlock">
+            <div><h3>Full build plans</h3><p>Eligible students get their first deep dive free. Unlock every build plan with a one-time payment.</p></div>
+            <UnlockButton label="Unlock all deep dives · ₹49" subtext="One-time payment" />
+          </aside>}
+        </section>}
+      </>}
     </div>
-  );
+  </main>;
 }

@@ -51,3 +51,59 @@
     .reveal-up { animation: none; }
   }
 }
+
+/* Application interaction feedback uses the design system timing where available. */
+@keyframes pp-appear {
+  from { opacity: .88; }
+  to { opacity: 1; }
+}
+
+.pp-preview-enter,.pp-results-enter {
+  animation:pp-appear var(--ds-normal) var(--ds-ease);
+}
+
+.ds .ds-button:active:not(:disabled),.pp-legacy-interactions button:active:not(:disabled) {
+  opacity:.8;
+}
+
+.pp-legacy-interactions button {
+  transition-property:background-color,border-color,color,opacity;
+  transition-duration:var(--ds-fast,140ms);
+  transition-timing-function:var(--ds-ease,cubic-bezier(.2,.7,.3,1));
+}
+
+.pp-legacy-interactions :is(button,a,input):focus-visible {
+  outline:2px solid var(--ds-accent,#9de8c7);
+  outline-offset:3px;
+}
+
+.pp-app-header :is(a,summary),.pp-deep-dive summary {
+  transition:color var(--ds-fast) var(--ds-ease);
+}
+
+.pp-saved .pp-run-card {
+  transition:border-color var(--ds-fast) var(--ds-ease);
+}
+
+.pp-saved .pp-run-card:focus-within {
+  border-color:var(--ds-control);
+}
+
+.pp-deep-dive .pp-build-step summary::after { content:none; }
+.pp-deep-dive .pp-step-chevron { color:var(--ds-accent); }
+.pp-deep-dive .pp-build-step[open] .pp-step-chevron { transform:rotate(180deg); }
+.pp-deep-dive .ds-code button:focus-visible { outline-offset:2px; }
+
+@media (hover:hover) and (pointer:fine) {
+  .pp-saved .pp-run-card:hover { border-color:var(--ds-control); }
+  .pp-deep-dive summary:hover,.pp-app-header summary:hover { color:var(--ds-accent); }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  html { scroll-behavior:auto !important; }
+  #root *,#root *::before,#root *::after {
+    animation:none !important;
+    transition:none !important;
+    scroll-behavior:auto !important;
+  }
+}

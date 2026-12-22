@@ -1,28 +1,34 @@
 import { useState, useRef, useEffect } from 'react';
-import { Plus, X, Loader2, ChevronDown, Zap, ArrowRight, Upload, FileText, CheckCircle2 } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
+import { Plus, X, ArrowRight, Upload, FileText } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/useAuth';
 import AuthModal from '../components/AuthModal';
 import UnlockButton from '../components/UnlockButton';
+
+import { Alert, Badge, Button, EmptyState, Field, Skeleton } from '../design/components';
+import './generate.css';
+import { snapshotGenerationProfile, storeGenerationForDeepDive } from './generationSnapshot';
 
 const LEVELS = ['beginner', 'intermediate', 'advanced'];
 const ROLES = ['Frontend Developer', 'Backend Developer', 'Full Stack Developer', 'Data Engineer', 'ML Engineer', 'DevOps Engineer', 'Android Developer', 'iOS Developer', 'Other'];
 const PRESET_TIMES = ['1 week', '2 weeks', '1 month', '2 months'];
-const DIFF_COLORS = { Easy: 'text-green-400 bg-green-500/10', Medium: 'text-yellow-400 bg-yellow-500/10', Hard: 'text-red-400 bg-red-500/10' };
+const DIFFICULTY_TONE = { Easy: 'success', Medium: 'warning', Hard: 'error' };
 
 export default function GeneratePage() {
-  const { user } = useAuth();
+  const { user, sessionExpired, sessionFetch } = useAuth();
   const navigate = useNavigate();
   const [showAuth, setShowAuth] = useState(false);
 
   const [skills, setSkills] = useState([{ name: '', level: 'intermediate' }]);
   const [targetRole, setTargetRole] = useState('');
+  const [inferredRole, setInferredRole] = useState('');
   const [company, setCompany] = useState('');
   const [timeAvailable, setTimeAvailable] = useState('2 weeks');
   const [customWeeks, setCustomWeeks] = useState('');
   const [useCustomTime, setUseCustomTime] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [projects, setProjects] = useState([]);
+  const [generation, setGeneration] = useState(null);
+  const projects = generation?.projects ?? [];
   const [skillGap, setSkillGap] = useState('');
   const [error, setError] = useState('');
 
@@ -45,6 +51,7 @@ export default function GeneratePage() {
   }
 
   async function handleResumeUpload(file) {
+    if (extracting || loading) return;
     if (!file || file.type !== 'application/pdf') {
       setExtractError('Please upload a PDF file.');
       return;
@@ -70,7 +77,10 @@ export default function GeneratePage() {
 
       // Pre-fill the form with extracted data — user can still edit everything
       if (data.skills?.length) setSkills(data.skills);
-      if (data.inferredRole && !targetRole) setTargetRole(data.inferredRole);
+      if (data.inferredRole) {
+        setInferredRole(data.inferredRole);
+        setTargetRole((current) => current || data.inferredRole);
+      }
       if (data.skillGaps) setSkillGap(data.skillGaps);
       setExtracted(true);
     } catch (err) {
@@ -80,26 +90,35 @@ export default function GeneratePage() {
     }
   }
 
+  const validDuration = !useCustomTime || (Number.isInteger(Number(customWeeks)) && Number(customWeeks) >= 1 && Number(customWeeks) <= 52);
+  const canGenerate = skills.some((skill) => skill.name.trim()) && targetRole && validDuration;
+
   async function handleGenerate(e) {
     e.preventDefault();
-    const validSkills = skills.filter(s => s.name.trim());
-    if (!validSkills.length || !targetRole) return;
+    if (!canGenerate || loading || extracting) return;
+    const profile = snapshotGenerationProfile({ skills, targetRole, company, timeAvailable: duration });
 
     setLoading(true);
     setError('');
-    setProjects([]);
-    setSkillGap('');
 
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL}/api/generate`, {
+      // Generation permits guests. Check an apparent session before a run
+      // the student expects to save, since generation itself may return 200.
+      if (user) {
+        const session = await sessionFetch('/api/auth/me');
+        if (session.status === 401) return;
+        if (!session.ok) throw new Error('Could not check your session. Try again before generating.');
+      }
+      setGeneration(null);
+      setSkillGap('');
+      const res = await sessionFetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include', // sends auth cookie so logged-in generations get saved
-        body: JSON.stringify({ skills: validSkills, targetRole, company, timeAvailable }),
+        body: JSON.stringify(profile),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate');
-      setProjects(data.projects);
+      setGeneration({ projects: data.projects, profile });
       setSkillGap(data.skillGap || '');
     } catch (err) {
       setError(err.message);
@@ -108,347 +127,141 @@ export default function GeneratePage() {
     }
   }
 
-  function handleProjectClick(project, index) {
+  function handleProjectClick(index) {
     // Store everything the deep dive page needs — no DB required yet
-    sessionStorage.setItem('pp_projects', JSON.stringify(projects));
-    sessionStorage.setItem('pp_profile', JSON.stringify({ skills, targetRole, company, timeAvailable }));
+    if (!generation) return;
+    storeGenerationForDeepDive(sessionStorage, generation);
     navigate(`/project/${index}`);
   }
 
-  return (
-    <div className="min-h-screen bg-surface pt-20">
-      <div className="max-w-5xl mx-auto px-4 py-10">
-        {/* Header */}
-        <div className="mb-10">
-          <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-300 transition-colors mb-6">
-            <Zap size={12} /> ProjectPilot
-          </Link>
-          <h1 className="font-display text-3xl font-bold text-white tracking-tight">Generate your projects</h1>
-          <p className="text-slate-400 mt-1.5 text-sm">Fill in your profile and get 5 tailored project ideas in seconds.</p>
-        </div>
 
-        <div className="grid lg:grid-cols-[1fr_1.4fr] gap-8 items-start">
-          {/* ── FORM ── */}
-          <form onSubmit={handleGenerate} className="glass-card rounded-2xl p-6 space-y-6">
+  const duration = useCustomTime ? `${customWeeks} week${Number(customWeeks) === 1 ? '' : 's'}` : timeAvailable;
 
-            {/* ── Input mode toggle ── */}
-            <div className="flex rounded-lg border border-surface-border p-0.5 gap-0.5">
-              {['manual', 'upload'].map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => { setInputMode(mode); setExtractError(''); }}
-                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-all ${
-                    inputMode === mode
-                      ? 'bg-gradient-to-r from-brand-500 to-accent-500 text-white shadow'
-                      : 'text-slate-500 hover:text-slate-300'
-                  }`}
-                >
-                  {mode === 'manual' ? <><FileText size={12} /> Enter manually</> : <><Upload size={12} /> Upload resume</>}
-                </button>
-              ))}
-            </div>
+  return (<>
+    <main className="ds pp-generate">
+      <div className="ds-container">
+        <header className="pp-generation-intro">
+          <h1>Find your next project</h1>
+          <p>Start with the skills you know and the role you want. Compare project ideas you can build and talk through in an interview.</p>
+        </header>
 
-            {/* ── Resume upload dropzone ── */}
-            {inputMode === 'upload' && (
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf"
-                  className="hidden"
-                  onChange={(e) => e.target.files?.[0] && handleResumeUpload(e.target.files[0])}
-                />
-
-                {/* Drop zone — click to open file picker */}
-                <div
-                  onClick={() => !extracting && fileInputRef.current?.click()}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) handleResumeUpload(f); }}
-                  className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
-                    extracting
-                      ? 'border-brand-500/40 bg-brand-500/5 cursor-wait'
-                      : extracted
-                      ? 'border-green-500/40 bg-green-500/5'
-                      : 'border-surface-border hover:border-brand-500/40 hover:bg-brand-500/5'
-                  }`}
-                >
-                  {extracting ? (
-                    <>
-                      <Loader2 size={24} className="animate-spin text-brand-400 mx-auto mb-2" />
-                      <p className="text-sm text-slate-300 font-medium">Reading your resume…</p>
-                      <p className="text-xs text-slate-500 mt-1">Extracting skills with AI</p>
-                    </>
-                  ) : extracted ? (
-                    <>
-                      <CheckCircle2 size={24} className="text-green-400 mx-auto mb-2" />
-                      <p className="text-sm text-white font-medium">Skills extracted!</p>
-                      <p className="text-xs text-slate-500 mt-1">{uploadedFile?.name} — review and edit below</p>
-                      <button type="button" onClick={(e) => { e.stopPropagation(); setExtracted(false); setUploadedFile(null); fileInputRef.current?.click(); }} className="mt-3 text-xs text-brand-400 hover:text-brand-300">
-                        Upload different file
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <Upload size={24} className="text-slate-600 mx-auto mb-2" />
-                      <p className="text-sm text-white font-medium">Drop your resume here</p>
-                      <p className="text-xs text-slate-500 mt-1">PDF only · Max 5MB · Click to browse</p>
-                    </>
-                  )}
-                </div>
-
-                {extractError && (
-                  <p className="mt-2 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{extractError}</p>
-                )}
-
-                {/* After extraction: show the pre-filled skills so user knows what was found */}
-                {extracted && (
-                  <p className="mt-2 text-xs text-green-400/80">
-                    Found {skills.filter(s => s.name).length} skills · Review and edit them below before generating
-                  </p>
-                )}
+        <div className="pp-generation-grid">
+          <form className="ds-spec ds-stack pp-generation-form" onSubmit={handleGenerate}>
+            <fieldset disabled={loading || extracting}>
+              <legend>Your skills</legend>
+              <div className="pp-input-methods" role="group" aria-label="How to add skills">
+                <Button variant={inputMode === 'manual' ? 'secondary' : 'outline'} aria-pressed={inputMode === 'manual'} onClick={() => { setInputMode('manual'); setExtractError(''); }}>
+                  <FileText size={16} /> Enter manually
+                </Button>
+                <Button variant={inputMode === 'upload' ? 'secondary' : 'outline'} aria-pressed={inputMode === 'upload'} onClick={() => { setInputMode('upload'); setExtractError(''); }}>
+                  <Upload size={16} /> Upload resume
+                </Button>
               </div>
-            )}
 
-            {/* Skills */}
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-3">Your skills</label>
-              <div className="space-y-2">
-                {skills.map((s, i) => (
-                  <div key={i} className="flex gap-2">
-                    <input
-                      value={s.name}
-                      onChange={(e) => updateSkill(i, 'name', e.target.value)}
-                      placeholder="e.g. React, Python…"
-                      maxLength={60}
-                      className="flex-1 bg-white/[0.04] border border-surface-border rounded-lg px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-brand-500/50 transition-colors"
-                    />
-                    <div className="relative">
-                      <select
-                        value={s.level}
-                        onChange={(e) => updateSkill(i, 'level', e.target.value)}
-                        className="appearance-none bg-white/[0.04] border border-surface-border rounded-lg pl-3 pr-7 py-2 text-sm text-slate-300 focus:outline-none focus:border-brand-500/50 transition-colors cursor-pointer"
-                      >
-                        {LEVELS.map(l => <option key={l} value={l}>{l.charAt(0).toUpperCase() + l.slice(1)}</option>)}
-                      </select>
-                      <ChevronDown size={12} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
-                    </div>
-                    {skills.length > 1 && (
-                      <button type="button" onClick={() => removeSkill(i)} className="text-slate-600 hover:text-red-400 transition-colors">
-                        <X size={16} />
-                      </button>
-                    )}
+              {inputMode === 'upload' && <div className="pp-resume ds-stack">
+                <input ref={fileInputRef} type="file" accept=".pdf,application/pdf" hidden onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  if (file) handleResumeUpload(file);
+                }} />
+                <div className="pp-drop-area" onDragOver={(e) => e.preventDefault()} onDrop={(e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) handleResumeUpload(file);
+                }}>
+                  <Button variant="outline" busy={extracting} onClick={() => fileInputRef.current?.click()}>
+                    {extracting ? 'Reading resume…' : extracted ? 'Choose another PDF' : 'Choose a PDF'}
+                  </Button>
+                  <p>Or drop a PDF here. Maximum 5 MB.</p>
+                </div>
+                {extracting && <span role="status">Extracting skills from your resume.</span>}
+                {extractError && <div role="alert"><Alert tone="error" title="Could not read the resume">{extractError}</Alert></div>}
+                {extracted && <div role="status"><Alert tone="success" title="Resume reviewed">{uploadedFile?.name}. Review and edit the skills below.</Alert></div>}
+              </div>}
+
+              <div className="ds-stack">
+                {skills.map((skill, index) => (
+                  <div className="pp-skill-row" key={index}>
+                    <Field label={`Skill ${index + 1}`} value={skill.name} maxLength={60} placeholder="e.g. React" onChange={(e) => updateSkill(index, 'name', e.target.value)} />
+                    <Field as="select" label={`Proficiency ${index + 1}`} value={skill.level} onChange={(e) => updateSkill(index, 'level', e.target.value)}>
+                      {LEVELS.map((level) => <option key={level} value={level}>{level[0].toUpperCase() + level.slice(1)}</option>)}
+                    </Field>
+                    {skills.length > 1 && <Button variant="ghost" aria-label={`Remove skill ${index + 1}`} onClick={() => removeSkill(index)}><X size={16} /></Button>}
                   </div>
                 ))}
+                {skills.length < 6 && <div><Button variant="outline" onClick={addSkill}><Plus size={16} /> Add skill</Button></div>}
               </div>
-              {skills.length < 6 && (
-                <button type="button" onClick={addSkill} className="mt-2 flex items-center gap-1 text-xs text-brand-400 hover:text-brand-300 transition-colors">
-                  <Plus size={12} /> Add skill
-                </button>
-              )}
-            </div>
+            </fieldset>
 
-            {/* Target role */}
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-2">Target role</label>
-              <div className="relative">
-                <select
-                  value={targetRole}
-                  onChange={(e) => setTargetRole(e.target.value)}
-                  required
-                  className="w-full appearance-none bg-white/[0.04] border border-surface-border rounded-lg pl-3 pr-8 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500/50 transition-colors cursor-pointer"
-                >
-                  <option value="" className="bg-surface-card">Select a role…</option>
-                  {ROLES.map(r => <option key={r} value={r} className="bg-surface-card">{r}</option>)}
-                </select>
-                <ChevronDown size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+            <fieldset disabled={loading || extracting}>
+              <legend>Career preferences</legend>
+              <div className="ds-stack">
+                <Field as="select" label="Target developer role" value={targetRole} required onChange={(e) => setTargetRole(e.target.value)}>
+                  <option value="">Choose a role</option>
+                  {[...new Set([targetRole, inferredRole])].filter((role) => role && !ROLES.includes(role)).map((role) => <option key={role}>{role}</option>)}
+                  {ROLES.map((role) => <option key={role}>{role}</option>)}
+                </Field>
+                <Field label="Time available" as="select" value={useCustomTime ? 'custom' : timeAvailable} onChange={(e) => {
+                  const custom = e.target.value === 'custom';
+                  setUseCustomTime(custom);
+                  if (!custom) setTimeAvailable(e.target.value);
+                }}>
+                  {PRESET_TIMES.map((time) => <option key={time}>{time}</option>)}
+                  <option value="custom">Custom duration</option>
+                </Field>
+                {useCustomTime && <Field label="Duration in weeks" type="number" min="1" max="52" step="1" required value={customWeeks}
+                  hint="Enter a whole number from 1 to 52." error={customWeeks && !validDuration ? 'Enter a whole number from 1 to 52.' : undefined}
+                  onChange={(e) => setCustomWeeks(e.target.value)} />}
+                <Field label="Target company (optional)" value={company} maxLength={100} placeholder="e.g. Zoho" onChange={(e) => setCompany(e.target.value)} />
               </div>
-            </div>
-
-            {/* Company */}
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-2">
-                Dream company <span className="text-slate-600">(optional)</span>
-              </label>
-              <input
-                value={company}
-                onChange={(e) => setCompany(e.target.value)}
-                placeholder="e.g. Zoho, Infosys, Google…"
-                maxLength={100}
-                className="w-full bg-white/[0.04] border border-surface-border rounded-lg px-3 py-2.5 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-brand-500/50 transition-colors"
-              />
-            </div>
-
-            {/* Time */}
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-2">Time available</label>
-              <div className="flex gap-2 flex-wrap">
-                {PRESET_TIMES.map(t => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => { setTimeAvailable(t); setUseCustomTime(false); }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      !useCustomTime && timeAvailable === t
-                        ? 'border-brand-500/60 bg-brand-500/15 text-brand-400'
-                        : 'border-surface-border text-slate-500 hover:text-slate-300'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => { setUseCustomTime(true); if (customWeeks) setTimeAvailable(`${customWeeks} weeks`); }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                    useCustomTime
-                      ? 'border-brand-500/60 bg-brand-500/15 text-brand-400'
-                      : 'border-surface-border text-slate-500 hover:text-slate-300'
-                  }`}
-                >
-                  Custom
-                </button>
-              </div>
-              {useCustomTime && (
-                <div className="mt-2 flex items-center gap-2">
-                  <input
-                    type="number"
-                    min="1"
-                    max="52"
-                    value={customWeeks}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setCustomWeeks(v);
-                      if (v) setTimeAvailable(`${v} week${v === '1' ? '' : 's'}`);
-                    }}
-                    placeholder="3"
-                    className="w-20 bg-white/[0.04] border border-brand-500/50 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-brand-500 transition-colors"
-                  />
-                  <span className="text-xs text-slate-400">weeks</span>
-                  {customWeeks && <span className="text-xs text-brand-400 font-medium">= {timeAvailable}</span>}
-                </div>
-              )}
-            </div>
-
-            {error && <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{error}</p>}
-
-            <button
-              type="submit"
-              disabled={loading || !skills.some(s => s.name.trim()) || !targetRole}
-              className="w-full py-3 rounded-full bg-gradient-to-r from-brand-500 to-accent-500 hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-brand-500/25"
-            >
-              {loading ? <><Loader2 size={16} className="animate-spin" /> Generating…</> : 'Generate 5 Projects'}
-            </button>
+            </fieldset>
+            {!user && <div className="pp-generation-note">
+              {sessionExpired && <div role="status"><Alert tone="warning" title="Your session ended">
+                Your inputs are still here. Sign in again before generating to save your run, or continue as a guest.
+              </Alert></div>}
+              {!sessionExpired && <p>Sign in before generating if you want this run saved in My Projects.</p>}
+              <Button variant="ghost" onClick={() => setShowAuth(true)}>Sign in</Button>
+            </div>}
+            <Button type="submit" busy={loading} disabled={!canGenerate || extracting}>
+              {loading ? 'Generating projects…' : 'Generate 5 projects'}
+            </Button>
           </form>
 
-          {/* ── RESULTS ── */}
-          <div>
-            {!projects.length && !loading && (
-              <div className="glass-card rounded-2xl p-10 text-center border-dashed">
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-brand-500/30 to-accent-500/20 flex items-center justify-center mx-auto mb-4">
-                  <Zap size={22} className="text-brand-100" />
-                </div>
-                <p className="text-sm font-medium text-white mb-1">Your projects will appear here</p>
-                <p className="text-xs text-slate-500">Fill in your profile and click Generate</p>
-              </div>
-            )}
-
-            {loading && (
-              <div className="glass-card rounded-2xl p-10 text-center">
-                <Loader2 size={28} className="animate-spin text-brand-400 mx-auto mb-4" />
-                <p className="text-sm text-white font-medium">Crafting your projects…</p>
-                <p className="text-xs text-slate-500 mt-1">This takes about 15–30 seconds</p>
-              </div>
-            )}
-
-            {projects.length > 0 && (
-              <div className="space-y-3">
-                {/* Guest notice — generations aren't saved for signed-out users.
-                    Honest heads-up + gentle nudge to sign in (opens AuthModal). */}
-                {!user && (
-                  <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-brand-500/8 border border-brand-500/20">
-                    <span className="text-base leading-none mt-0.5">👋</span>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      You're browsing as a guest — these ideas won't be saved.{' '}
-                      <button
-                        onClick={() => setShowAuth(true)}
-                        className="text-brand-400 font-medium hover:text-brand-300 underline underline-offset-2 transition-colors"
-                      >
-                        Sign in
-                      </button>{' '}
-                      to keep them and claim your free deep dive.
-                    </p>
+          <div className="sr-only" role="status" aria-atomic="true">{loading ? 'Generating project recommendations.' : projects.length > 0 ? `${projects.length} recommendations ready.` : ''}</div>
+          <section className="pp-recommendations ds-stack" aria-labelledby="recommendations-title" aria-busy={loading}>
+            <header><h2 id="recommendations-title">Project recommendations</h2>
+              {projects.length > 0 && <p>{projects.length} {projects.length === 1 ? 'idea' : 'ideas'} to compare</p>}
+            </header>
+            {error && <div role="alert"><Alert tone="error" title="Could not generate projects">{error}</Alert></div>}
+            {loading && <div className="ds-spec"><p>Finding projects for your skills and target role…</p><Skeleton label="Generating project recommendations" /></div>}
+            {!loading && !error && !projects.length && <EmptyState title="Your recommendations will appear here">Add at least one skill and choose a role to get started.</EmptyState>}
+            {skillGap && <Alert tone="warning" title="What to learn next">{skillGap}</Alert>}
+            {projects.length > 0 && <>
+              <ol className="pp-project-list pp-results-enter">
+                {projects.map((project, index) => <li key={index} className="ds-spec pp-project-result">
+                  <div className="pp-project-heading">
+                    <h3>{project.name}</h3>
+                    <div>{project.difficulty && <Badge tone={DIFFICULTY_TONE[project.difficulty]}>{project.difficulty}</Badge>}
+                      {project.estimatedTime && <Badge>{project.estimatedTime}</Badge>}</div>
                   </div>
-                )}
-                {/* Skill gap callout — shown when AI identified missing skills */}
-                {skillGap && (
-                  <div className="flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-500/8 border border-amber-500/20">
-                    <span className="text-amber-400 text-base leading-none mt-0.5">⚡</span>
-                    <p className="text-xs text-amber-200/80 leading-relaxed">{skillGap}</p>
-                  </div>
-                )}
-                {/* All 5 ideas are free now — the deep dive is the paid product. */}
-                {projects.map((p, i) => (
-                  <div
-                    key={i}
-                    onClick={() => handleProjectClick(p, i)}
-                    className="glass-card rounded-2xl p-5 hover:border-brand-500/40 transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-start justify-between gap-3 mb-3">
-                      <h3 className="font-display text-base font-semibold text-white leading-snug group-hover:text-brand-400 transition-colors">{p.name}</h3>
-                      <span className={`text-xs px-2 py-0.5 rounded-full flex-shrink-0 ${DIFF_COLORS[p.difficulty] || 'text-slate-400 bg-white/5'}`}>
-                        {p.difficulty}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 leading-relaxed mb-3">{p.description}</p>
-                    <div className="flex flex-wrap gap-1.5 mb-3">
-                      {p.techStack?.map(t => (
-                        <span key={t} className="text-xs px-2 py-0.5 rounded-md bg-white/[0.04] border border-white/[0.06] text-slate-400">{t}</span>
-                      ))}
-                    </div>
-                    <div className="flex items-center justify-between pt-3 border-t border-surface-border">
-                      <p className="text-xs text-slate-500">
-                        <span className="text-slate-300">Why it impresses:</span> {p.whyItImpresses}
-                      </p>
-                      <div className="flex items-center gap-3 ml-3 flex-shrink-0">
-                        <span className="text-xs text-slate-600">{p.estimatedTime}</span>
-                        <span className="flex items-center gap-1 text-xs text-brand-400 opacity-0 group-hover:opacity-100 transition-opacity font-medium">
-                          Deep dive <ArrowRight size={11} />
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-
-                {/* Deep-dive CTA — ideas are free; the full build plan is the paid part.
-                    Guests sign in to claim their 1 free deep dive; unpaid users unlock the rest for ₹49. */}
-                {!user?.isPaid && (
-                  !user ? (
-                    <div className="text-center py-5 px-4 rounded-2xl border border-dashed border-surface-border">
-                      <p className="text-sm font-semibold text-white mb-1">All 5 ideas are free</p>
-                      <p className="text-xs text-slate-500 mb-3">Open any project for a full build plan. Sign in to claim your <span className="text-brand-400 font-medium">first deep dive free</span>.</p>
-                      <button
-                        onClick={() => setShowAuth(true)}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-500 to-accent-500 hover:opacity-90 text-white text-sm font-semibold rounded-full transition-opacity shadow-lg shadow-brand-500/30"
-                      >
-                        Sign in — first deep dive free
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="text-center py-5 px-4 rounded-2xl border border-dashed border-surface-border">
-                      <p className="text-sm font-semibold text-white mb-0.5">Your first deep dive is on us</p>
-                      <p className="text-xs text-slate-500 mb-1">Each deep dive = a full build plan: setup, step-by-step order, code for the hard parts, mistakes to avoid & interview questions.</p>
-                      <UnlockButton label="Unlock all deep dives · ₹49" subtext="One-time · every project, forever" />
-                    </div>
-                  )
-                )}
-              </div>
-            )}
-          </div>
+                  <p>{project.description}</p>
+                  {project.techStack?.length > 0 && <ul className="ds-tags" aria-label="Technologies">
+                    {project.techStack.map((tech, techIndex) => <li key={techIndex}><Badge>{tech}</Badge></li>)}
+                  </ul>}
+                  {project.whyItImpresses && <p><strong>Why it matters:</strong> {project.whyItImpresses}</p>}
+                  <Button variant="outline" onClick={() => handleProjectClick(index)} aria-label={`View build plan for ${project.name}`}>View build plan <ArrowRight size={16} /></Button>
+                </li>)}
+              </ol>
+              {!user?.isPaid && <div className="ds-spec pp-build-access">
+                <h3>Build plans</h3>
+                <p>Signed-in students get one free deep dive. A deep dive includes setup, implementation steps, common mistakes, and interview questions.</p>
+                {user ? <UnlockButton label="Unlock all deep dives · ₹49" subtext="One-time · every project, forever" /> : <Button variant="outline" onClick={() => setShowAuth(true)}>Sign in for your first deep dive</Button>}
+              </div>}
+            </>}
+          </section>
         </div>
       </div>
-
-      {showAuth && <AuthModal onClose={() => setShowAuth(false)} />}
-    </div>
-  );
+    </main>
+    {showAuth && <AuthModal onClose={() => setShowAuth(false)} stayOnPage initialMode={sessionExpired ? 'signin' : 'signup'} />}
+  </>);
 }

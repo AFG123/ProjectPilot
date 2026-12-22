@@ -2,9 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32" />
+    <link rel="icon" type="image/png" href="/favicon-16.png" sizes="16x16" />
+    <link rel="icon" type="image/png" href="/favicon-32.png" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" sizes="any" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#7c5cff" />
+
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          if (localStorage.getItem('projectpilot-theme') === 'light') theme = 'light';
+        } catch {}
+        document.documentElement.dataset.ppTheme = theme;
+      })();
+    </script>
 
     <!-- Primary SEO -->
     <title>ProjectPilot — Resume Project Ideas &amp; Build Plans for CS Students</title>

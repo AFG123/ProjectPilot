@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Zap, ArrowLeft, Mail, Phone, MapPin } from 'lucide-react';
+import './legal.css';
+import { Layers3, ArrowLeft, Mail, Phone, MapPin } from 'lucide-react';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Business / contact details — SINGLE SOURCE OF TRUTH for every legal page.
@@ -16,31 +17,31 @@ const BUSINESS = {
 };
 
 // Shared page chrome so all four pages look identical and professional.
-function LegalLayout({ title, children }) {
+function LegalLayout({ title, variant, children }) {
   useEffect(() => { document.title = `${title} · ProjectPilot`; }, [title]);
   return (
-    <div className="min-h-screen bg-surface pt-20">
-      <div className="max-w-3xl mx-auto px-4 py-12">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-300 transition-colors mb-8">
+    <div className="ds-container pp-legal" data-policy={variant}>
+      <div className="pp-legal-reading">
+        <Link to="/" className="ds-resource pp-legal-back">
           <ArrowLeft size={13} /> Back to home
         </Link>
 
-        <div className="flex items-center gap-2 mb-2">
-          <div className="w-6 h-6 rounded-md bg-gradient-to-br from-brand-500 to-accent-500 flex items-center justify-center">
-            <Zap size={12} className="text-white" />
+        <div className="ds-brand pp-legal-brand">
+          <div className="pp-legal-mark">
+            <Layers3 size={16} aria-hidden="true" />
           </div>
-          <span className="text-sm font-medium text-white">Project<span className="duo-text">Pilot</span></span>
+          <span className="pp-legal-wordmark">Project<span className="pp-legal-wordmark-tail">Pilot</span></span>
         </div>
 
-        <h1 className="font-display text-3xl font-bold text-white tracking-tight mb-1.5">{title}</h1>
-        <p className="text-xs text-slate-500 mb-10">Last updated: {BUSINESS.updated}</p>
+        <h1 className="pp-legal-title">{title}</h1>
+        <p className="pp-legal-date">Last updated: {BUSINESS.updated}</p>
 
-        <div className="space-y-8">{children}</div>
+        <div className="pp-legal-content">{children}</div>
 
-        <div className="mt-14 pt-6 border-t border-surface-border">
-          <p className="text-xs text-slate-600">
+        <div className="pp-legal-support">
+          <p className="pp-legal-support-text">
             Questions about this page? Email us at{' '}
-            <a href={`mailto:${BUSINESS.email}`} className="text-brand-400 hover:text-brand-300">{BUSINESS.email}</a>.
+            <a href={`mailto:${BUSINESS.email}`} className="pp-legal-link">{BUSINESS.email}</a>.
           </p>
         </div>
       </div>
@@ -50,24 +51,24 @@ function LegalLayout({ title, children }) {
 
 // Small typographic helpers — keep the prose consistent across pages.
 function H2({ children }) {
-  return <h2 className="font-display text-base font-semibold text-white mb-3">{children}</h2>;
+  return <h2 className="pp-legal-heading">{children}</h2>;
 }
 function P({ children }) {
-  return <p className="text-sm text-slate-400 leading-relaxed">{children}</p>;
+  return <p className="pp-legal-prose">{children}</p>;
 }
 function Section({ title, children }) {
   return (
     <section>
       <H2>{title}</H2>
-      <div className="space-y-3">{children}</div>
+      <div className="ds-stack">{children}</div>
     </section>
   );
 }
 function Bullets({ items }) {
   return (
-    <ul className="space-y-2 list-disc list-inside marker:text-slate-600">
+    <ul className="pp-legal-list">
       {items.map((it, i) => (
-        <li key={i} className="text-sm text-slate-400 leading-relaxed">{it}</li>
+        <li key={i} className="pp-legal-prose">{it}</li>
       ))}
     </ul>
   );
@@ -163,7 +164,7 @@ export function TermsPage() {
       <Section title="10. Contact">
         <P>
           For any questions about these Terms, email us at{' '}
-          <a href={`mailto:${BUSINESS.email}`} className="text-brand-400 hover:text-brand-300">{BUSINESS.email}</a>.
+          <a href={`mailto:${BUSINESS.email}`} className="pp-legal-link">{BUSINESS.email}</a>.
         </P>
       </Section>
     </LegalLayout>
@@ -244,7 +245,7 @@ export function PrivacyPage() {
       <Section title="8. Your rights">
         <P>
           You may request access to, correction of, or deletion of your personal data by emailing{' '}
-          <a href={`mailto:${BUSINESS.email}`} className="text-brand-400 hover:text-brand-300">{BUSINESS.email}</a>.
+          <a href={`mailto:${BUSINESS.email}`} className="pp-legal-link">{BUSINESS.email}</a>.
           We will respond within a reasonable timeframe.
         </P>
       </Section>
@@ -269,7 +270,7 @@ export function PrivacyPage() {
 // ── Refund & Cancellation Policy ─────────────────────────────────────────────
 export function RefundPage() {
   return (
-    <LegalLayout title="Refund & Cancellation Policy">
+    <LegalLayout title="Refund & Cancellation Policy" variant="refund">
       <P>
         This policy explains refunds and cancellations for purchases made on {BUSINESS.name}.
       </P>
@@ -304,7 +305,7 @@ export function RefundPage() {
       <Section title="4. How to request help">
         <P>
           Email{' '}
-          <a href={`mailto:${BUSINESS.email}`} className="text-brand-400 hover:text-brand-300">{BUSINESS.email}</a>{' '}
+          <a href={`mailto:${BUSINESS.email}`} className="pp-legal-link">{BUSINESS.email}</a>{' '}
           with your registered email address and your Razorpay Payment ID (from the payment receipt).
           We will respond within 2 business days.
         </P>
@@ -316,29 +317,29 @@ export function RefundPage() {
 // ── Contact Us ───────────────────────────────────────────────────────────────
 export function ContactPage() {
   const rows = [
-    { icon: <Mail size={16} className="text-brand-400" />, label: 'Email', value: BUSINESS.email, href: `mailto:${BUSINESS.email}` },
-    { icon: <Phone size={16} className="text-brand-400" />, label: 'Phone', value: BUSINESS.phone, href: `tel:${BUSINESS.phone.replace(/\s/g, '')}` },
-    { icon: <MapPin size={16} className="text-brand-400" />, label: 'Location', value: BUSINESS.location },
+    { icon: <Mail size={16} className="pp-contact-icon" />, label: 'Email', value: BUSINESS.email, href: `mailto:${BUSINESS.email}` },
+    { icon: <Phone size={16} className="pp-contact-icon" />, label: 'Phone', value: BUSINESS.phone, href: `tel:${BUSINESS.phone.replace(/\s/g, '')}` },
+    { icon: <MapPin size={16} className="pp-contact-icon" />, label: 'Location', value: BUSINESS.location },
   ];
 
   return (
-    <LegalLayout title="Contact Us">
+    <LegalLayout title="Contact Us" variant="contact">
       <P>
         Have a question, a payment issue, or feedback? We'd genuinely like to hear from you.
         {BUSINESS.name} is operated by {BUSINESS.owner}. Reach us through any of the channels below.
       </P>
 
-      <div className="space-y-3">
+      <div className="ds-stack">
         {rows.map((r) => (
-          <div key={r.label} className="flex items-center gap-4 glass-card rounded-xl p-4">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-brand-500/30 to-accent-500/20 border border-white/10 flex items-center justify-center flex-shrink-0">
+          <div key={r.label} className="pp-contact-row">
+            <div className="pp-contact-mark">
               {r.icon}
             </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-500">{r.label}</p>
+            <div className="pp-contact-detail">
+              <p className="pp-contact-label">{r.label}</p>
               {r.href
-                ? <a href={r.href} className="text-sm text-white hover:text-brand-400 transition-colors break-all">{r.value}</a>
-                : <p className="text-sm text-white break-all">{r.value}</p>}
+                ? <a href={r.href} className="pp-legal-link">{r.value}</a>
+                : <p className="pp-contact-value">{r.value}</p>}
             </div>
           </div>
         ))}

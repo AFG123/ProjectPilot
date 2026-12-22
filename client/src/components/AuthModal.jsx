@@ -1,14 +1,14 @@
 import { useState, useEffect } from 'react';
 import { X, Zap, Mail, Lock, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
 import { GoogleLogin } from '@react-oauth/google';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { useNavigate, Link } from 'react-router-dom';
 
-export default function AuthModal({ onClose }) {
+export default function AuthModal({ onClose, stayOnPage = false, initialMode = 'signup' }) {
   const { loginWithGoogle, registerWithCredentials, loginWithCredentials } = useAuth();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState('signup'); // 'signup' | 'signin'
+  const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -29,7 +29,7 @@ export default function AuthModal({ onClose }) {
     try {
       await loginWithGoogle(credentialResponse.credential);
       onClose();
-      navigate('/generate');
+      if (!stayOnPage) navigate('/generate');
     } catch (err) {
       setError(err.message || 'Google sign-in failed. Please try again.');
     }
@@ -57,7 +57,7 @@ export default function AuthModal({ onClose }) {
         await loginWithCredentials(email, password);
       }
       onClose();
-      navigate('/generate');
+      if (!stayOnPage) navigate('/generate');
     } catch (err) {
       setError(err.message || 'Authentication failed. Please try again.');
     } finally {
@@ -71,7 +71,7 @@ export default function AuthModal({ onClose }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="pp-legacy-interactions fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
       {/* Backdrop */}
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
 
@@ -110,7 +110,7 @@ export default function AuthModal({ onClose }) {
           <button
             type="button"
             onClick={() => switchMode('signup')}
-            className={`py-1.5 rounded-lg transition-all ${
+            className={`py-1.5 rounded-lg transition-colors ${
               mode === 'signup'
                 ? 'bg-brand-500 text-white shadow-sm shadow-brand-500/40'
                 : 'text-slate-400 hover:text-white'
@@ -121,7 +121,7 @@ export default function AuthModal({ onClose }) {
           <button
             type="button"
             onClick={() => switchMode('signin')}
-            className={`py-1.5 rounded-lg transition-all ${
+            className={`py-1.5 rounded-lg transition-colors ${
               mode === 'signin'
                 ? 'bg-brand-500 text-white shadow-sm shadow-brand-500/40'
                 : 'text-slate-400 hover:text-white'
@@ -132,8 +132,9 @@ export default function AuthModal({ onClose }) {
         </div>
 
         {/* Error Alert */}
+        <p className="sr-only" role="status">{submitting ? 'Signing in or creating your account.' : ''}</p>
         {error && (
-          <div className="mb-4 p-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
+          <div role="alert" className="mb-4 p-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
             <AlertCircle size={15} className="flex-shrink-0 mt-0.5" />
             <span className="leading-snug">{error}</span>
           </div>
@@ -153,7 +154,7 @@ export default function AuthModal({ onClose }) {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@gmail.com"
                 autoComplete="email"
-                className="w-full bg-[#10101a] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 transition-all"
+                className="w-full bg-[#10101a] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 transition-colors"
               />
             </div>
             {/* Auto username preview note */}
@@ -176,7 +177,7 @@ export default function AuthModal({ onClose }) {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 6 characters"
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                className="w-full bg-[#10101a] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 transition-all"
+                className="w-full bg-[#10101a] border border-white/10 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 transition-colors"
               />
             </div>
           </div>
@@ -184,11 +185,11 @@ export default function AuthModal({ onClose }) {
           {/* Submit Button */}
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full mt-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-brand-500 to-accent-500 hover:from-brand-600 hover:to-accent-600 text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-brand-500/25 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+            disabled={submitting} aria-busy={submitting}
+            className="w-full mt-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-brand-500 to-accent-500 hover:from-brand-600 hover:to-accent-600 text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-brand-500/25 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {submitting ? (
-              <Loader2 size={16} className="animate-spin" />
+              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
             ) : (
               <>
                 <span>{mode === 'signup' ? 'Create Account' : 'Sign In'}</span>
