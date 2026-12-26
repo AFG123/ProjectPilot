@@ -1,0 +1,22 @@
+.pp-legal { padding-block:clamp(32px, 6vw, 64px) var(--ds-section); }
+.pp-legal-reading { max-width:70ch; margin-inline:auto; overflow-wrap:anywhere; }
+.pp-legal .pp-legal-back { margin-bottom:var(--ds-gap); }
+.pp-legal .pp-legal-brand,.pp-legal-mark { display:flex; align-items:center; gap:calc(2 * var(--ds-unit)); }
+.pp-legal-mark,.pp-contact-icon { color:var(--ds-accent); }
+.pp-legal .pp-legal-title { font-size:clamp(36px, 6vw, 64px); margin:calc(3 * var(--ds-unit)) 0; }
+.pp-legal .pp-legal-date { color:var(--ds-muted); font-size:14px; }
+.pp-legal-content { margin-top:var(--ds-gap); display:grid; gap:var(--ds-gap); }
+.pp-legal-content section { padding-top:var(--ds-gap); border-top:1px solid var(--ds-border); }
+.pp-legal .pp-legal-heading { font-size:clamp(24px, 4vw, 32px); margin-bottom:calc(3 * var(--ds-unit)); }
+.pp-legal .pp-legal-list { list-style:disc; padding-inline-start:calc(6 * var(--ds-unit)); display:grid; gap:calc(2 * var(--ds-unit)); color:var(--ds-subtext); }
+.pp-legal-list li::marker { color:var(--ds-secondary); }
+.pp-legal .pp-legal-link { color:var(--ds-accent); text-decoration:underline; text-underline-offset:.18em; }
+.pp-legal-support { margin-top:var(--ds-gap); padding-top:var(--ds-gap); border-top:1px solid var(--ds-border); }
+.pp-legal .pp-legal-support-text { font-size:14px; color:var(--ds-muted); }
+.pp-legal[data-policy="refund"] .pp-legal-list { background:var(--ds-surface); border-inline-start:2px solid var(--ds-warning); padding-block:calc(3 * var(--ds-unit)); padding-inline-end:calc(3 * var(--ds-unit)); }
+.pp-legal[data-policy="refund"] .pp-legal-content section:last-child { border-inline-start:2px solid var(--ds-accent); padding-inline-start:calc(4 * var(--ds-unit)); }
+.pp-contact-row { display:flex; align-items:center; gap:calc(3 * var(--ds-unit)); padding:calc(3 * var(--ds-unit)); border:1px solid var(--ds-border); border-radius:var(--ds-radius); background:var(--ds-surface); }
+.pp-contact-mark { display:grid; place-items:center; flex:none; width:36px; height:36px; border:1px solid var(--ds-border); border-radius:var(--ds-radius-sm); background:var(--ds-elevated); }
+.pp-contact-detail { min-width:0; }
+.pp-legal .pp-contact-label { font-size:13px; color:var(--ds-muted); }
+.pp-legal .pp-contact-value { color:var(--ds-text); }

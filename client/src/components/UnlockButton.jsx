@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Lock, Loader2 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
+import { unresolvedPaymentMessage } from './paymentVerification';
 
 // Loads Razorpay's checkout script once and caches it on window.
 function loadRazorpayScript() {
@@ -14,8 +15,12 @@ function loadRazorpayScript() {
   });
 }
 
-function readPendingPayment(key) {
+function readPendingPayment(key, reconciliationKey) {
   if (!key) return '';
+  try {
+    const reconciliation = localStorage.getItem(reconciliationKey);
+    if (reconciliation) return reconciliation;
+  } catch { /* Session storage remains a fallback. */ }
   try { return sessionStorage.getItem(key) || ''; } catch { return ''; }
 }
 
@@ -28,18 +33,28 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
   const [error, setError] = useState('');
   const [unresolvedPayment, setUnresolvedPayment] = useState(null);
   const pendingKey = user?.email ? `pp_unresolved_payment:${user.email.toLowerCase()}` : null;
+  const reconciliationKey = pendingKey && `pp_reconciliation:${user.email.toLowerCase()}`;
   const pendingMessage = user?.isPaid ? '' :
-    (unresolvedPayment?.key === pendingKey ? unresolvedPayment.message : readPendingPayment(pendingKey));
+    (unresolvedPayment?.key === pendingKey ? unresolvedPayment.message : readPendingPayment(pendingKey, reconciliationKey));
 
-  function markUnresolved(message) {
+  function markUnresolved(message, requiresReconciliation = false) {
     if (pendingKey) {
       try { sessionStorage.setItem(pendingKey, message); } catch { /* in-memory state still blocks checkout */ }
+      if (requiresReconciliation) {
+        try { localStorage.setItem(reconciliationKey, message); } catch { /* Tab-level guard still applies. */ }
+      }
     }
     setUnresolvedPayment({ key: pendingKey, message });
   }
 
   async function handleUnlock() {
-    if (loading || pendingMessage) return;
+    if (loading || user?.isPaid || pendingMessage) return;
+    // A different tab may have recorded a conflict since this button rendered.
+    const unresolved = readPendingPayment(pendingKey, reconciliationKey);
+    if (unresolved) {
+      setUnresolvedPayment({ key: pendingKey, message: unresolved });
+      return;
+    }
     setError('');
     setLoading(true);
     try {
@@ -76,13 +91,10 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
               body: JSON.stringify(response),
             });
             receivedVerification = true;
-            const data = await verifyRes.json().catch(() => ({}));
-            if (verifyRes.status === 202) {
-              markUnresolved(data.message || 'Your payment is awaiting capture. Please check your access shortly.');
-              return;
-            }
-            if (verifyRes.status >= 500) {
-              markUnresolved(data.error || 'We could not confirm your payment. Please check your access before starting another payment.');
+            const data = (await verifyRes.json().catch(() => null)) || {};
+            const unresolvedMessage = unresolvedPaymentMessage(verifyRes.status, data);
+            if (unresolvedMessage) {
+              markUnresolved(unresolvedMessage, verifyRes.status === 409);
               return;
             }
             if (!verifyRes.ok) throw new Error(data.error || 'Payment verification failed.');
@@ -92,6 +104,7 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
             }
             if (pendingKey) {
               try { sessionStorage.removeItem(pendingKey); } catch { /* storage unavailable */ }
+              try { localStorage.removeItem(reconciliationKey); } catch { /* storage unavailable */ }
             }
             setUnresolvedPayment(null);
             setPaidUser(data.user); // isPaid → true, cards unlock now
@@ -121,16 +134,17 @@ export default function UnlockButton({ label = 'Unlock all deep dives · ₹49',
   }
 
   return (
-    <div className="text-center py-4">
+    <div className="pp-legacy-interactions text-center py-4">
+      <span className="sr-only" role="status">{loading ? 'Processing payment.' : ''}</span>
       <button
         onClick={handleUnlock}
-        disabled={loading || !!pendingMessage}
+        disabled={loading || !!pendingMessage} aria-busy={loading}
         className="inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-brand-500 to-accent-500 hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-full transition-opacity shadow-lg shadow-brand-500/30"
       >
-        {loading ? <><Loader2 size={14} className="animate-spin" /> Processing…</> : <><Lock size={14} /> {label}</>}
+        {loading ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" /> Processing…</> : <><Lock size={14} /> {label}</>}
       </button>
       {error
-        ? <p className="text-xs text-red-400 mt-2">{error}</p>
+        ? <p role="alert" className="text-xs text-red-400 mt-2">{error}</p>
         : pendingMessage
           ? <p className="text-xs text-amber-300 mt-2" role="status">{pendingMessage}</p>
           : <p className="text-xs text-slate-600 mt-2">{subtext}</p>}

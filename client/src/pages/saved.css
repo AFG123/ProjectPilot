@@ -1,0 +1,29 @@
+.pp-saved { padding-block: calc(20 * var(--ds-unit)) var(--ds-section); }
+.pp-library-intro,.pp-library-unlock { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--ds-gap); }
+.pp-library-intro { padding-block:var(--ds-gap); }
+.pp-saved .pp-library-intro h1 { font-size:clamp(36px,5vw,64px); margin-block:0 calc(3 * var(--ds-unit)); }
+.pp-library-section { margin-top:var(--ds-gap); }
+.pp-saved .pp-library-section h2 { font-size:clamp(26px,3vw,36px); margin-bottom:calc(4 * var(--ds-unit)); }
+.pp-run-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--ds-gap); }
+.pp-run-panel { grid-column:1/-1; min-width:0; }
+.pp-saved .pp-run-card { display:flex; flex-direction:column; align-items:start; gap:calc(3 * var(--ds-unit)); padding:calc(4 * var(--ds-unit)); overflow-wrap:anywhere; }
+.pp-saved .pp-run-card p,.pp-saved .pp-library-unlock p { margin:0; }
+.pp-run-card header { display:grid; gap:var(--ds-unit); }
+.pp-run-card > button { margin-top:auto; }
+.pp-run-card > button svg { transition:transform var(--ds-normal) var(--ds-ease); }
+.pp-run-card > button[aria-expanded="true"] svg { transform:rotate(180deg); }
+.pp-run-meta { display:flex; flex-wrap:wrap; gap:calc(2 * var(--ds-unit)); color:var(--ds-muted); font-size:13px; }
+.pp-saved .pp-run-preview,.pp-saved .pp-library-projects { list-style:none; padding:0; width:100%; }
+.pp-run-preview li { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:calc(2 * var(--ds-unit)); border-top:1px solid var(--ds-border); padding-block:calc(2 * var(--ds-unit)); font-size:14px; }
+.pp-run-detail { overflow-wrap:anywhere; }
+.pp-run-detail header time { color:var(--ds-muted); font-size:13px; }
+.pp-library-projects > li { display:grid; justify-items:start; gap:calc(2 * var(--ds-unit)); border-top:1px solid var(--ds-border); padding-block:calc(4 * var(--ds-unit)); }
+.pp-library-projects > li:first-child { margin-top:calc(3 * var(--ds-unit)); }
+.pp-library-projects > li:last-child { padding-bottom:0; }
+.pp-library-project-heading { display:flex; flex-wrap:wrap; align-items:center; gap:calc(2 * var(--ds-unit)); }
+.pp-library-project-heading h4 { margin:0; font-size:16px; font-weight:650; }
+.pp-saved .pp-library-projects p { margin:0; font-size:14px; }
+.pp-library-unlock { margin-top:var(--ds-gap); }
+@media (max-width:760px) {
+  .pp-run-grid { grid-template-columns:minmax(0,1fr); }
+}
